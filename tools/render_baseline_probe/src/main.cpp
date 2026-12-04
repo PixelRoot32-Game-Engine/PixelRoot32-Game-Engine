@@ -10,10 +10,17 @@
  * Runs three fixed scenes on a real panel and prints one CSV row per second
  * with the three numbers the optimisation plan is waiting on:
  *
- * - bus time, split into the driver's own stages (`bus_*_us`, `bus_bytes`);
- * - `dirty_ratio`, the fraction of the 8x8 dirty grid the previous frame touched;
- * - the frame split between `update`, `draw`, the clear inside `draw`, and
- *   `present`.
+ * - bus time, split into the driver's own stages (`b*` columns, `bbytes`);
+ * - `dirty`, the fraction of the 8x8 dirty grid the previous frame touched;
+ * - the frame split between `upd`, `draw`, the clear inside `draw` and `pres`.
+ *
+ * Output goes through the engine's logger (`core/Log.h`), never a raw Serial
+ * call: the logger is the project's single output path and it is what works on
+ * both the ESP32 and native builds. Rows are printed at LogLevel::Profiling, so
+ * they carry a `[PROFILING] ` prefix and the envs enable
+ * PIXELROOT32_DEBUG_MODE - without it log() is a compile-time no-op. The logger
+ * formats into a 256 byte buffer, so the row is kept under it: a longer row is
+ * truncated silently, which is why the column names are abbreviated.
  *
  * It measures; it does not judge. See README.md for the three scenes, the column
  * meanings and the arithmetic that turns the rows into a P1/P4 decision.
@@ -25,6 +32,7 @@
 #include <Arduino.h>
 
 #include "core/Engine.h"
+#include "core/Log.h"
 #include "core/RenderTelemetry.h"
 #include "core/Scene.h"
 #include "graphics/Renderer.h"
@@ -43,6 +51,7 @@
 namespace pr32 = pixelroot32;
 namespace gfx = pr32::graphics;
 namespace telemetry = pr32::core::telemetry;
+namespace logging = pr32::core::logging;
 
 namespace {
 
@@ -52,14 +61,14 @@ using gfx::Sprite4bpp;
 using gfx::TileMap;
 
 // ---------------------------------------------------------------------------
-// Buttons (the project's esp32_dev_ST7789 / sprites-example mapping)
+// Buttons
 // ---------------------------------------------------------------------------
 constexpr int kBtnUp = 32;
-constexpr int kBtnDown = 27;
-constexpr int kBtnLeft = 33;
-constexpr int kBtnRight = 14;
-constexpr int kBtnA = 13;
-constexpr int kBtnB = 12;
+constexpr int kBtnDown = 33;
+constexpr int kBtnLeft = 25;
+constexpr int kBtnRight = 26;
+constexpr int kBtnA = 27;
+constexpr int kBtnB = 13;
 
 // ---------------------------------------------------------------------------
 // Scenes
@@ -139,10 +148,25 @@ TileMap gMap = {
     static_cast<uint16_t>(sizeof(kTiles) / sizeof(kTiles[0]))
 };
 
-void buildWorld() {
+void buildWorld(BenchMode mode) {
     const int total = kMapW * kMapH;
     for (int i = 0; i < total; ++i) {
         gIndices[i] = 0;
+    }
+
+    // The scroll scene is the control case for "everything changed", and it only
+    // is one if every cell is painted: the renderer marks the cells it paints,
+    // so a map that is four fifths empty sky reports a dirty ratio of ~0.2 no
+    // matter how far the camera moves - the empty tiles are neither drawn nor
+    // marked. Measured on hardware, that turned the control into a copy of the
+    // still scene. Hence a fully opaque checkerboard for this mode only.
+    if (mode == BenchMode::Scroll) {
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                gIndices[y * kMapW + x] = (((x + y) & 1) != 0) ? 2 : 1;
+            }
+        }
+        return;
     }
 
     // Two rows of ground, then a brick band and three floating platforms. The
@@ -342,11 +366,12 @@ void onFrame(const telemetry::FrameTelemetry& frame) {
     const uint32_t drawWorkUs = averageOf(gWindow.drawUs, frames) -
                                 averageOf(gWindow.clearUs, frames);
 
-    Serial.printf(
-        "scene=%s frames=%u fps=%.1f update_us=%u events_us=%u draw_us=%u "
-        "clear_us=%u drawwork_us=%u present_us=%u bus_total_us=%u bus_setup_us=%u "
-        "bus_scale_us=%u bus_push_us=%u bus_wait_us=%u bus_end_us=%u bus_bytes=%u "
-        "dirty_ratio=%.3f dirty_marked=%u dirty_cells=%u scene_frames=%u\n",
+    logging::log(
+        logging::LogLevel::Profiling,
+        "scene=%s frames=%u fps=%.1f upd=%u evt=%u draw=%u "
+        "clr=%u dwork=%u pres=%u btot=%u bsetup=%u "
+        "bscale=%u bpush=%u bwait=%u bend=%u bbytes=%u "
+        "dirty=%.3f dm=%u dc=%u sfr=%u",
         modeName(gMode),
         static_cast<unsigned>(frames),
         fps,
@@ -392,7 +417,7 @@ private:
 void BenchScene::init() {
     pr32::core::Scene::init();
     gfx::setPalette(gfx::PaletteType::PR32);
-    buildWorld();
+    buildWorld(gMode);
     buildIsoTile();
     buildBall();
     tick_ = 0;
@@ -414,18 +439,35 @@ void BenchScene::update(unsigned long deltaTime) {
         const uint8_t next = (static_cast<uint8_t>(gMode) + 1u) %
                              static_cast<uint8_t>(BenchMode::Count);
         gMode = static_cast<BenchMode>(next);
+        buildWorld(gMode);
         gModeStartMs = now;
         gSceneFrames = 0;
         restartWindow(now);
-        Serial.printf("# scene=%s start t=%lums\n", modeName(gMode),
-                      static_cast<unsigned long>(now));
-        Serial.flush();
+        logging::log(logging::LogLevel::Info, "# scene=%s start t=%lums",
+                      modeName(gMode), static_cast<unsigned long>(now));
     }
 
     ++gSceneFrames;
+
+    if (gSceneFrames <= 3u) {
+        logging::log(logging::LogLevel::Info, "# update %u",
+                      static_cast<unsigned>(gSceneFrames));
+    }
+
+    // Liveness marker. A probe that hangs in present() looks exactly like a probe
+    // that measures nothing, so the loop proves it is turning independently of
+    // the telemetry sink. Roughly every four seconds at the panel's frame rate.
+    if ((gSceneFrames % 150u) == 0u) {
+        logging::log(logging::LogLevel::Info, "# alive scene=%s frames=%u",
+                      modeName(gMode), static_cast<unsigned>(gSceneFrames));
+    }
 }
 
 void BenchScene::draw(gfx::Renderer& renderer) {
+    if (tick_ < 3u) {
+        logging::log(logging::LogLevel::Info, "# draw begin %u",
+                      static_cast<unsigned>(tick_));
+    }
     switch (gMode) {
         case BenchMode::Still:  drawStill(renderer);  break;
         case BenchMode::Scroll: drawScroll(renderer); break;
@@ -433,6 +475,10 @@ void BenchScene::draw(gfx::Renderer& renderer) {
         case BenchMode::Count:  drawStill(renderer);  break;
     }
     ++tick_;
+    if (tick_ <= 3u) {
+        logging::log(logging::LogLevel::Info, "# draw end %u",
+                      static_cast<unsigned>(tick_));
+    }
 }
 
 /// Fixed camera: the tilemap never changes on screen, only three sprites move.
@@ -453,7 +499,10 @@ void BenchScene::drawStill(gfx::Renderer& renderer) {
 /// framebuffer changes, so the dirty grid covers the screen and a partial
 /// present has nothing left to save.
 void BenchScene::drawScroll(gfx::Renderer& renderer) {
-    const int maxCamera = (kMapW * kTile) - LOGICAL_WIDTH;
+    // Renderer's logical size, not the LOGICAL_WIDTH macro: on a rotated panel
+    // the macro holds the pre-swap value and the renderer holds the effective
+    // one (320x240 for a 240x320 portrait panel at rotation 1).
+    const int maxCamera = (kMapW * kTile) - renderer.getLogicalWidth();
     const int cameraX = (static_cast<int>(tick_) * 3) % (maxCamera > 0 ? maxCamera : 1);
 
     renderer.setDisplayOffset(-cameraX, 0);
@@ -503,39 +552,55 @@ pr32::input::InputConfig gInputConfig(kBtnUp, kBtnDown, kBtnLeft, kBtnRight, kBt
 pr32::core::Engine gEngine(gConfig, gInputConfig);
 BenchScene gScene;
 
+/// @brief Prints one boot line through the engine's logger.
+///
+/// The probe never writes to Serial itself: `logging::log` is the project's
+/// output path (it picks the right sink per platform), and a raw Serial call in
+/// firmware is the thing that quietly does nothing or blocks on a native build.
+void say(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    char line[192];
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    logging::log(logging::LogLevel::Info, "%s", line);
+}
+
 }  // namespace
 
 void setup() {
     Serial.begin(115200);
     delay(1500);
 
-    Serial.println();
-    Serial.printf("# render_baseline_probe chip=%s rev=%u mhz=%u\n",
-                  ESP.getChipModel(),
-                  static_cast<unsigned>(ESP.getChipRevision()),
-                  static_cast<unsigned>(ESP.getCpuFreqMHz()));
-    Serial.printf("# panel=%dx%d logical=%dx%d rotation=%d\n",
-                  PHYSICAL_DISPLAY_WIDTH, PHYSICAL_DISPLAY_HEIGHT,
-                  LOGICAL_WIDTH, LOGICAL_HEIGHT, DISPLAY_ROTATION);
-    Serial.printf("# dirty_regions=%d lines_per_block=%d twelve_bit=%d\n",
-                  static_cast<int>(PIXELROOT32_ENABLE_DIRTY_REGIONS),
-                  static_cast<int>(PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK),
-                  static_cast<int>(PIXELROOT32_TFT_12BIT_COLOR));
+    say("# render_baseline_probe chip=%s rev=%u mhz=%u",
+        ESP.getChipModel(),
+        static_cast<unsigned>(ESP.getChipRevision()),
+        static_cast<unsigned>(ESP.getCpuFreqMHz()));
+    // gConfig holds the normalized pair (a rotated panel swaps them), so this
+    // line reports the window the renderer actually owns.
+    say("# panel=%dx%d logical=%dx%d rotation=%d",
+        gConfig.physicalWidth, gConfig.physicalHeight,
+        gConfig.logicalWidth, gConfig.logicalHeight, gConfig.rotation);
+    say("# dirty_regions=%d lines_per_block=%d twelve_bit=%d",
+        static_cast<int>(PIXELROOT32_ENABLE_DIRTY_REGIONS),
+        static_cast<int>(PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK),
+        static_cast<int>(PIXELROOT32_TFT_12BIT_COLOR));
 #ifdef SPI_FREQUENCY
-    Serial.printf("# spi_hz=%d\n", static_cast<int>(SPI_FREQUENCY));
+    say("# spi_hz=%d", static_cast<int>(SPI_FREQUENCY));
 #endif
-    Serial.printf("# scene_seconds=%d warmup_ms=%d\n", RUN_MODE_SECONDS, RUN_WARMUP_MS);
-    Serial.println("# one row per second; filter with: grep '^scene='");
-    Serial.flush();
+    say("# scene_seconds=%d warmup_ms=%d", RUN_MODE_SECONDS, RUN_WARMUP_MS);
+    say("# one row per second; filter with: grep 'scene='");
 
     telemetry::setSink(&onFrame);
 
     gEngine.init();
+    say("# engine.init ok free_heap=%u", static_cast<unsigned>(ESP.getFreeHeap()));
+
     gEngine.setScene(&gScene);
+    say("# scene ready");
     gModeStartMs = millis();
     restartWindow(gModeStartMs);
-    Serial.println("# running");
-    Serial.flush();
+    say("# running");
 }
 
 void loop() {
