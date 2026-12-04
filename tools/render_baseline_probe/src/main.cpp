@@ -1,0 +1,543 @@
+/*
+ * Copyright (c) 2026 PixelRoot32
+ * Licensed under the MIT License
+ */
+
+/**
+ * @file main.cpp
+ * @brief Baseline probe for the 2D render path (the P1-vs-P4 decision).
+ *
+ * Runs three fixed scenes on a real panel and prints one CSV row per second
+ * with the three numbers the optimisation plan is waiting on:
+ *
+ * - bus time, split into the driver's own stages (`bus_*_us`, `bus_bytes`);
+ * - `dirty_ratio`, the fraction of the 8x8 dirty grid the previous frame touched;
+ * - the frame split between `update`, `draw`, the clear inside `draw`, and
+ *   `present`.
+ *
+ * It measures; it does not judge. See README.md for the three scenes, the column
+ * meanings and the arithmetic that turns the rows into a P1/P4 decision.
+ *
+ * Everything here is a consumer of the engine: it adds no rendering path of its
+ * own, so the numbers describe the code that ships.
+ */
+
+#include <Arduino.h>
+
+#include "core/Engine.h"
+#include "core/RenderTelemetry.h"
+#include "core/Scene.h"
+#include "graphics/Renderer.h"
+#include "input/InputConfig.h"
+
+/// Seconds each scene runs before the probe advances to the next one.
+#ifndef RUN_MODE_SECONDS
+#define RUN_MODE_SECONDS 15
+#endif
+
+/// Rows are suppressed this long after a scene change (cache and grid warm-up).
+#ifndef RUN_WARMUP_MS
+#define RUN_WARMUP_MS 2000
+#endif
+
+namespace pr32 = pixelroot32;
+namespace gfx = pr32::graphics;
+namespace telemetry = pr32::core::telemetry;
+
+namespace {
+
+using gfx::Color;
+using gfx::Sprite;
+using gfx::Sprite4bpp;
+using gfx::TileMap;
+
+// ---------------------------------------------------------------------------
+// Buttons (the project's esp32_dev_ST7789 / sprites-example mapping)
+// ---------------------------------------------------------------------------
+constexpr int kBtnUp = 32;
+constexpr int kBtnDown = 27;
+constexpr int kBtnLeft = 33;
+constexpr int kBtnRight = 14;
+constexpr int kBtnA = 13;
+constexpr int kBtnB = 12;
+
+// ---------------------------------------------------------------------------
+// Scenes
+// ---------------------------------------------------------------------------
+
+/**
+ * @enum BenchMode
+ * @brief The three scenes the analysis document asks to measure.
+ */
+enum class BenchMode : uint8_t {
+    Still = 0,   ///< Fixed camera, tilemap background, three moving sprites.
+    Scroll,      ///< Same world, camera pans every frame (whole framebuffer changes).
+    Iso,         ///< 15x15 isometric room drawn sprite-per-cell, camera locked.
+    Count
+};
+
+const char* modeName(BenchMode mode) {
+    switch (mode) {
+        case BenchMode::Still:  return "still";
+        case BenchMode::Scroll: return "scroll";
+        case BenchMode::Iso:    return "iso";
+        case BenchMode::Count:
+        default:                return "?";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1bpp world: 16 px tiles, 30x15 cells (480x240), scrollable horizontally
+// ---------------------------------------------------------------------------
+constexpr int kTile = 16;
+constexpr int kMapW = 30;
+constexpr int kMapH = 15;
+
+constexpr uint16_t kTileEmpty[kTile] = {
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
+};
+
+constexpr uint16_t kTileGround[kTile] = {
+    0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+    0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF
+};
+
+constexpr uint16_t kTileBrick[kTile] = {
+    0xF0F0, 0xF0F0, 0x0F0F, 0x0F0F, 0xF0F0, 0xF0F0, 0x0F0F, 0x0F0F,
+    0xF0F0, 0xF0F0, 0x0F0F, 0x0F0F, 0xF0F0, 0xF0F0, 0x0F0F, 0x0F0F
+};
+
+constexpr uint16_t kTilePlatform[kTile] = {
+    0x0000, 0x0000, 0x0000, 0x0000, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+    0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0x0000, 0x0000, 0x0000, 0x0000
+};
+
+constexpr uint16_t kHeroBits[kTile] = {
+    0x0180, 0x03C0, 0x07E0, 0x0FF0, 0x1FF8, 0x3FFC, 0x7FFE, 0xFFFF,
+    0xFFFF, 0x7FFE, 0x3FFC, 0x1FF8, 0x0FF0, 0x07E0, 0x03C0, 0x0180
+};
+
+const Sprite kTiles[4] = {
+    {kTileEmpty,    kTile, kTile},
+    {kTileGround,   kTile, kTile},
+    {kTileBrick,    kTile, kTile},
+    {kTilePlatform, kTile, kTile}
+};
+
+const Sprite kHero = {kHeroBits, kTile, kTile};
+
+uint8_t gIndices[kMapW * kMapH];
+
+TileMap gMap = {
+    gIndices,
+    static_cast<uint8_t>(kMapW),
+    static_cast<uint8_t>(kMapH),
+    kTiles,
+    static_cast<uint8_t>(kTile),
+    static_cast<uint8_t>(kTile),
+    static_cast<uint16_t>(sizeof(kTiles) / sizeof(kTiles[0]))
+};
+
+void buildWorld() {
+    const int total = kMapW * kMapH;
+    for (int i = 0; i < total; ++i) {
+        gIndices[i] = 0;
+    }
+
+    // Two rows of ground, then a brick band and three floating platforms. The
+    // layout does not matter for timing; what matters is that most cells are
+    // painted (opaque) and that the pattern repeats without huge empty runs.
+    for (int x = 0; x < kMapW; ++x) {
+        gIndices[(kMapH - 1) * kMapW + x] = 1;
+        gIndices[(kMapH - 2) * kMapW + x] = 1;
+        if ((x % 7) < 3) {
+            gIndices[(kMapH - 4) * kMapW + x] = 2;
+        }
+    }
+    for (int x = 4; x < 11; ++x) {
+        gIndices[(kMapH - 7) * kMapW + x] = 3;
+    }
+    for (int x = 16; x < 24; ++x) {
+        gIndices[(kMapH - 9) * kMapW + x] = 3;
+    }
+    for (int x = 24; x < 29; ++x) {
+        gIndices[(kMapH - 6) * kMapW + x] = 3;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4bpp isometric room: generated so the probe carries no binary assets
+// ---------------------------------------------------------------------------
+constexpr int kIsoCells = 15;         ///< 15x15 cells: 225 drawSprite calls per frame.
+constexpr int kIsoOriginX = 120;
+constexpr int kIsoOriginY = 44;
+
+constexpr int kSpriteBytes = (kTile * kTile) / 2;
+
+uint8_t gIsoTilePixels[kSpriteBytes];
+uint8_t gBallPixels[kSpriteBytes];
+
+const Color kIsoPalette[4] = {
+    Color::Transparent, Color::Purple, Color::DarkGreen, Color::LightGreen
+};
+const Color kBallPalette[4] = {
+    Color::Transparent, Color::Red, Color::Gold, Color::White
+};
+
+Sprite4bpp gIsoTile = {gIsoTilePixels, kIsoPalette, kTile, kTile, 4};
+Sprite4bpp gBall = {gBallPixels, kBallPalette, kTile, kTile, 4};
+
+/// @brief Writes one 4bpp pixel. Nibble order follows the sprite format.
+void putPixel(uint8_t* buffer, int width, int x, int y, uint8_t index) {
+    uint8_t& byte = buffer[(y * width + x) >> 1];
+    if ((x & 1) != 0) {
+        byte = static_cast<uint8_t>((byte & 0xF0) | (index & 0x0F));
+    } else {
+        byte = static_cast<uint8_t>((byte & 0x0F) | ((index & 0x0F) << 4));
+    }
+}
+
+/**
+ * @brief A 16x16 diamond tile: 8 opaque rows, the rest transparent.
+ *
+ * Half-empty rows are deliberate. A blitter that walks the row span skips the
+ * transparent tail; one that walks the bounding box does not. Either way the
+ * frame is drawn, so the probe measures whichever path the engine takes.
+ */
+void buildIsoTile() {
+    for (int i = 0; i < kSpriteBytes; ++i) {
+        gIsoTilePixels[i] = 0;
+    }
+    for (int y = 0; y < 8; ++y) {
+        int halfWidth = 8 - ((y < 4) ? (2 * (3 - y)) : (2 * (y - 4)));
+        if (halfWidth <= 0) {
+            continue;
+        }
+        for (int x = 8 - halfWidth; x < 8 + halfWidth; ++x) {
+            putPixel(gIsoTilePixels, kTile, x, y, 2);
+        }
+    }
+}
+
+/// @brief An 8x8 opaque ball centred in a 16x16 sprite.
+void buildBall() {
+    for (int i = 0; i < kSpriteBytes; ++i) {
+        gBallPixels[i] = 0;
+    }
+    for (int y = 4; y < 12; ++y) {
+        for (int x = 4; x < 12; ++x) {
+            putPixel(gBallPixels, kTile, x, y, 1);
+        }
+    }
+}
+
+/// @brief Integer triangle wave, so the animation needs no float and no RNG.
+int triangle(int tick, int period, int amplitude) {
+    if (period <= 0) {
+        return 0;
+    }
+    const int phase = tick % period;
+    const int half = period / 2;
+    if (half <= 0) {
+        return 0;
+    }
+    return (phase < half) ? (phase * amplitude) / half
+                          : ((period - phase) * amplitude) / half;
+}
+
+// ---------------------------------------------------------------------------
+// Reporting
+// ---------------------------------------------------------------------------
+
+BenchMode gMode = BenchMode::Still;
+uint32_t gModeStartMs = 0;
+uint32_t gSceneFrames = 0;
+
+struct WindowAccumulator {
+    uint32_t frames = 0;
+    uint32_t updateUs = 0;
+    uint32_t eventsUs = 0;
+    uint32_t drawUs = 0;
+    uint32_t clearUs = 0;
+    uint32_t presentUs = 0;
+    uint32_t busSetupUs = 0;
+    uint32_t busScaleUs = 0;
+    uint32_t busPushUs = 0;
+    uint32_t busWaitUs = 0;
+    uint32_t busEndUs = 0;
+    uint32_t busTotalUs = 0;
+    uint32_t busBytes = 0;
+    uint32_t dirtyMarked = 0;
+    uint32_t dirtyTotal = 0;
+};
+
+WindowAccumulator gWindow;
+uint32_t gWindowStartMs = 0;
+
+void restartWindow(uint32_t now) {
+    gWindow = WindowAccumulator{};
+    gWindowStartMs = now;
+}
+
+uint32_t averageOf(uint32_t sum, uint32_t frames) {
+    return frames == 0 ? 0u : sum / frames;
+}
+
+/**
+ * @brief Telemetry sink: accumulates frames and prints one CSV row per second.
+ *
+ * Printing here costs roughly 10 ms of UART at 115200 for a row of this width.
+ * It inflates the single frame it lands in, which is why the row is an average
+ * over the whole window instead of a per-frame dump. Longer rows do not help:
+ * four extra fields buy one extra percent of window noise.
+ */
+void onFrame(const telemetry::FrameTelemetry& frame) {
+    if (!frame.redrew) {
+        return;
+    }
+
+    const uint32_t now = millis();
+    if ((now - gModeStartMs) < static_cast<uint32_t>(RUN_WARMUP_MS)) {
+        return;
+    }
+
+    ++gWindow.frames;
+    gWindow.updateUs += frame.updateUs;
+    gWindow.eventsUs += frame.eventsUs;
+    gWindow.drawUs += frame.drawUs;
+    gWindow.clearUs += frame.clearUs;
+    gWindow.presentUs += frame.presentUs;
+    gWindow.busSetupUs += frame.busSetupUs;
+    gWindow.busScaleUs += frame.busScaleUs;
+    gWindow.busPushUs += frame.busPushUs;
+    gWindow.busWaitUs += frame.busWaitUs;
+    gWindow.busEndUs += frame.busEndUs;
+    gWindow.busTotalUs += frame.busTotalUs;
+    gWindow.busBytes += frame.busBytes;
+    gWindow.dirtyMarked += frame.dirtyMarkedCells;
+    gWindow.dirtyTotal += frame.dirtyTotalCells;
+
+    const uint32_t elapsedMs = now - gWindowStartMs;
+    if (elapsedMs < 1000u) {
+        return;
+    }
+
+    const uint32_t frames = gWindow.frames;
+    if (frames == 0) {
+        restartWindow(now);
+        return;
+    }
+
+    const float fps = (static_cast<float>(frames) * 1000.0f) /
+                      static_cast<float>(elapsedMs);
+    // The dirty ratio is averaged over cells, not over frames: a frame with a
+    // full grid counts more than one with half of it, which is what the clear
+    // actually cost on average.
+    const float dirtyRatio = (gWindow.dirtyTotal == 0)
+        ? 0.0f
+        : static_cast<float>(gWindow.dirtyMarked) /
+          static_cast<float>(gWindow.dirtyTotal);
+
+    const uint32_t drawWorkUs = averageOf(gWindow.drawUs, frames) -
+                                averageOf(gWindow.clearUs, frames);
+
+    Serial.printf(
+        "scene=%s frames=%u fps=%.1f update_us=%u events_us=%u draw_us=%u "
+        "clear_us=%u drawwork_us=%u present_us=%u bus_total_us=%u bus_setup_us=%u "
+        "bus_scale_us=%u bus_push_us=%u bus_wait_us=%u bus_end_us=%u bus_bytes=%u "
+        "dirty_ratio=%.3f dirty_marked=%u dirty_cells=%u scene_frames=%u\n",
+        modeName(gMode),
+        static_cast<unsigned>(frames),
+        fps,
+        static_cast<unsigned>(averageOf(gWindow.updateUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.eventsUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.drawUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.clearUs, frames)),
+        static_cast<unsigned>(drawWorkUs),
+        static_cast<unsigned>(averageOf(gWindow.presentUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.busTotalUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.busSetupUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.busScaleUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.busPushUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.busWaitUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.busEndUs, frames)),
+        static_cast<unsigned>(averageOf(gWindow.busBytes, frames)),
+        dirtyRatio,
+        static_cast<unsigned>(averageOf(gWindow.dirtyMarked, frames)),
+        static_cast<unsigned>(averageOf(gWindow.dirtyTotal, frames)),
+        static_cast<unsigned>(gSceneFrames));
+
+    restartWindow(now);
+}
+
+// ---------------------------------------------------------------------------
+// Scene
+// ---------------------------------------------------------------------------
+
+class BenchScene : public pr32::core::Scene {
+public:
+    void init() override;
+    void update(unsigned long deltaTime) override;
+    void draw(gfx::Renderer& renderer) override;
+
+private:
+    uint32_t tick_ = 0;
+
+    void drawStill(gfx::Renderer& renderer);
+    void drawScroll(gfx::Renderer& renderer);
+    void drawIso(gfx::Renderer& renderer);
+};
+
+void BenchScene::init() {
+    pr32::core::Scene::init();
+    gfx::setPalette(gfx::PaletteType::PR32);
+    buildWorld();
+    buildIsoTile();
+    buildBall();
+    tick_ = 0;
+    gSceneFrames = 0;
+    gModeStartMs = millis();
+    restartWindow(gModeStartMs);
+}
+
+void BenchScene::update(unsigned long deltaTime) {
+    (void)deltaTime;
+
+    const uint32_t now = millis();
+    if (gModeStartMs == 0) {
+        gModeStartMs = now;
+        restartWindow(now);
+    }
+
+    if ((now - gModeStartMs) >= (static_cast<uint32_t>(RUN_MODE_SECONDS) * 1000u)) {
+        const uint8_t next = (static_cast<uint8_t>(gMode) + 1u) %
+                             static_cast<uint8_t>(BenchMode::Count);
+        gMode = static_cast<BenchMode>(next);
+        gModeStartMs = now;
+        gSceneFrames = 0;
+        restartWindow(now);
+        Serial.printf("# scene=%s start t=%lums\n", modeName(gMode),
+                      static_cast<unsigned long>(now));
+        Serial.flush();
+    }
+
+    ++gSceneFrames;
+}
+
+void BenchScene::draw(gfx::Renderer& renderer) {
+    switch (gMode) {
+        case BenchMode::Still:  drawStill(renderer);  break;
+        case BenchMode::Scroll: drawScroll(renderer); break;
+        case BenchMode::Iso:    drawIso(renderer);    break;
+        case BenchMode::Count:  drawStill(renderer);  break;
+    }
+    ++tick_;
+}
+
+/// Fixed camera: the tilemap never changes on screen, only three sprites move.
+void BenchScene::drawStill(gfx::Renderer& renderer) {
+    renderer.setDisplayOffset(0, 0);
+    renderer.drawTileMap(gMap, 0, 0, Color::Brown);
+
+    const int x0 = triangle(static_cast<int>(tick_), 240, 200) + 8;
+    const int x1 = triangle(static_cast<int>(tick_) + 80, 240, 200) + 8;
+    const int x2 = triangle(static_cast<int>(tick_) + 160, 240, 200) + 8;
+
+    renderer.drawSprite(kHero, x0, 40, Color::White, false);
+    renderer.drawSprite(kHero, x1, 96, Color::LightBlue, false);
+    renderer.drawSprite(kHero, x2, 152, Color::Gold, false);
+}
+
+/// Same world, camera pans three pixels per frame: every pixel of the
+/// framebuffer changes, so the dirty grid covers the screen and a partial
+/// present has nothing left to save.
+void BenchScene::drawScroll(gfx::Renderer& renderer) {
+    const int maxCamera = (kMapW * kTile) - LOGICAL_WIDTH;
+    const int cameraX = (static_cast<int>(tick_) * 3) % (maxCamera > 0 ? maxCamera : 1);
+
+    renderer.setDisplayOffset(-cameraX, 0);
+    renderer.drawTileMap(gMap, 0, 0, Color::Brown);
+    // The hero is drawn in world space, so it is the only element that holds
+    // still relative to the camera - and it still moves in screen space.
+    renderer.drawSprite(kHero, cameraX + 100, 120, Color::White, false);
+    renderer.setDisplayOffset(0, 0);
+}
+
+/// Locked camera and an expensive static layer: 225 4bpp sprite draws rebuild
+/// the floor every frame. This is the shape StaticLayerSnapshot (P4) targets.
+void BenchScene::drawIso(gfx::Renderer& renderer) {
+    renderer.setDisplayOffset(0, 0);
+
+    for (int iy = 0; iy < kIsoCells; ++iy) {
+        for (int ix = 0; ix < kIsoCells; ++ix) {
+            const int centerX = kIsoOriginX + (ix - iy) * 8;
+            const int centerY = kIsoOriginY + (ix + iy) * 4;
+            renderer.drawSprite(gIsoTile, centerX - 8, centerY - 3, false);
+        }
+    }
+
+    const int ballCell = triangle(static_cast<int>(tick_), 2 * (kIsoCells - 1), kIsoCells - 1);
+    const int ballCenterX = kIsoOriginX + (ballCell - 2) * 8;
+    const int ballCenterY = kIsoOriginY + (ballCell + 2) * 4;
+    renderer.drawSprite(gBall, ballCenterX - 8, ballCenterY - 10, false);
+}
+
+// ---------------------------------------------------------------------------
+// Board wiring
+// ---------------------------------------------------------------------------
+
+gfx::DisplayConfig gConfig(
+    gfx::DisplayType::ST7789,
+    DISPLAY_ROTATION,
+    PHYSICAL_DISPLAY_WIDTH,
+    PHYSICAL_DISPLAY_HEIGHT,
+    LOGICAL_WIDTH,
+    LOGICAL_HEIGHT,
+    X_OFF_SET,
+    Y_OFF_SET
+);
+
+pr32::input::InputConfig gInputConfig(kBtnUp, kBtnDown, kBtnLeft, kBtnRight, kBtnA, kBtnB);
+
+pr32::core::Engine gEngine(gConfig, gInputConfig);
+BenchScene gScene;
+
+}  // namespace
+
+void setup() {
+    Serial.begin(115200);
+    delay(1500);
+
+    Serial.println();
+    Serial.printf("# render_baseline_probe chip=%s rev=%u mhz=%u\n",
+                  ESP.getChipModel(),
+                  static_cast<unsigned>(ESP.getChipRevision()),
+                  static_cast<unsigned>(ESP.getCpuFreqMHz()));
+    Serial.printf("# panel=%dx%d logical=%dx%d rotation=%d\n",
+                  PHYSICAL_DISPLAY_WIDTH, PHYSICAL_DISPLAY_HEIGHT,
+                  LOGICAL_WIDTH, LOGICAL_HEIGHT, DISPLAY_ROTATION);
+    Serial.printf("# dirty_regions=%d lines_per_block=%d twelve_bit=%d\n",
+                  static_cast<int>(PIXELROOT32_ENABLE_DIRTY_REGIONS),
+                  static_cast<int>(PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK),
+                  static_cast<int>(PIXELROOT32_TFT_12BIT_COLOR));
+#ifdef SPI_FREQUENCY
+    Serial.printf("# spi_hz=%d\n", static_cast<int>(SPI_FREQUENCY));
+#endif
+    Serial.printf("# scene_seconds=%d warmup_ms=%d\n", RUN_MODE_SECONDS, RUN_WARMUP_MS);
+    Serial.println("# one row per second; filter with: grep '^scene='");
+    Serial.flush();
+
+    telemetry::setSink(&onFrame);
+
+    gEngine.init();
+    gEngine.setScene(&gScene);
+    gModeStartMs = millis();
+    restartWindow(gModeStartMs);
+    Serial.println("# running");
+    Serial.flush();
+}
+
+void loop() {
+    gEngine.run();
+}

@@ -1,6 +1,7 @@
 #include "drivers/esp32/TFT_eSPI_Drawer.h"
 #include "platforms/EngineConfig.h"
 #include "core/Log.h"
+#include "core/RenderTelemetry.h"
 
 #if defined(PIXELROOT32_USE_TFT_ESPI_DRIVER)
 
@@ -24,7 +25,16 @@ namespace logging = pixelroot32::core::logging;
 using logging::log;
 using logging::LogLevel;
 
-#ifdef PIXELROOT32_ENABLE_PROFILING
+// The profiler and the telemetry record share these marks: both want the same
+// per-block stages, and asking for both must not read the clock twice. A build
+// with neither flag pays the no-op branch below and nothing else.
+#if defined(PIXELROOT32_ENABLE_PROFILING) || PIXELROOT32_ENABLE_RENDER_TELEMETRY
+#define PR32_SEND_BUF_TIMING 1
+#else
+#define PR32_SEND_BUF_TIMING 0
+#endif
+
+#if PR32_SEND_BUF_TIMING
 // Per-frame block timings inside sendBufferScaled (8bpp→RGB565 + DMA). Scoped vars live in sendBufferScaled().
 #define PR32_SEND_BUF_PROFILE_VARS()                                   \
     uint32_t pr32_sendbuf_mark = micros();                             \
@@ -485,7 +495,7 @@ void pr32::drivers::esp32::TFT_eSPI_Drawer::freeScalingBuffers() {
 }
 
 void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
     PR32_SEND_BUF_PROFILE_VARS();
 #endif
 
@@ -499,11 +509,11 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
     // for a single frame the wait/endWrite figures belong to its predecessor.
     if (dmaPending) {
         tft.dmaWait();
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_wait);
 #endif
         tft.endWrite();
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_end);
 #endif
         dmaPending = false;
@@ -516,7 +526,7 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
 
     tft.startWrite();
     tft.setAddrWindow(xOffset, yOffset, physicalWidth, physicalHeight);
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
     PR32_SEND_BUF_PROFILE_ACC(pr32_acc_setup);
 #endif
 
@@ -600,7 +610,7 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
             }
         }
 
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_scale);
 #endif
         // Start DMA transfer of block 0
@@ -615,7 +625,7 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
         } else
 #endif
         tft.pushPixelsDMA(lineBuffer[currentBuffer], physicalWidth * numLines);
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_push);
 #endif
 
@@ -692,13 +702,13 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
             }
         }
 
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_scale);
 #endif
         // 2. Now we wait for DMA to finish the previous block
         // If CPU calculation was slower than SPI, this returns immediately.
         tft.dmaWait();
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_wait);
 #endif
 
@@ -710,7 +720,7 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
         } else
 #endif
         tft.pushPixelsDMA(lineBuffer[currentBuffer], physicalWidth * numLines);
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_push);
 #endif
 
@@ -724,10 +734,33 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
     // time overlaps the next frame's update + draw work instead of blocking here.
     // waitForPendingDMA() closes it for any other bus user in the meantime.
     dmaPending = true;
+#if PR32_SEND_BUF_TIMING
+    const uint32_t totalUs = static_cast<uint32_t>(micros() - pr32_sendbuf_t0);
+#endif
+
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+    {
+        // Bytes handed to the panel for this frame: the whole window, changed or
+        // not. A partial present (P1) is the only way to shrink this number, and
+        // the only way to know if that is worth anything is to record it next to
+        // the dirty coverage - which Renderer::beginFrame already reports.
+#if PIXELROOT32_TFT_12BIT_COLOR
+        const uint32_t frameBytes = use12BitColor
+            ? static_cast<uint32_t>(bytesPerLine444()) * static_cast<uint32_t>(physicalHeight)
+            : static_cast<uint32_t>(physicalWidth) * static_cast<uint32_t>(physicalHeight) * 2u;
+#else
+        const uint32_t frameBytes =
+            static_cast<uint32_t>(physicalWidth) * static_cast<uint32_t>(physicalHeight) * 2u;
+#endif
+        pixelroot32::core::telemetry::noteBus(pr32_acc_setup, pr32_acc_scale,
+                                             pr32_acc_push, pr32_acc_wait,
+                                             pr32_acc_end, totalUs, frameBytes);
+    }
+#endif
+
 #ifdef PIXELROOT32_ENABLE_PROFILING
 
     {
-        const uint32_t totalUs = static_cast<uint32_t>(micros() - pr32_sendbuf_t0);
         static uint32_t sumSetup = 0;
         static uint32_t sumScale = 0;
         static uint32_t sumPush = 0;
