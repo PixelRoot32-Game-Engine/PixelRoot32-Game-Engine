@@ -94,6 +94,24 @@
 #endif
 
 // -----------------------------------------------------------------------------
+// Per-frame render telemetry (off by default)
+// -----------------------------------------------------------------------------
+// include/core/RenderTelemetry.h collects one record per frame (update, draw,
+// the clear inside draw, present, the driver's bus stages and the dirty
+// coverage) and hands it to a sink the application installs. It exists so a
+// harness can print its own row with every piece aligned to the same frame,
+// which the engine's own one-second averages cannot do: they split their
+// windows on their own millis() boundary and log one stage at a time.
+//
+// Default 0. Every call site is behind this flag, so a build that does not ask
+// for it never references the module, and -ffunction-sections/--gc-sections
+// drops it: no RAM, no flash, no per-frame work. With the flag on, Engine reuses
+// the profiler's four micros() marks instead of taking its own.
+#if !defined(PIXELROOT32_ENABLE_RENDER_TELEMETRY)
+#define PIXELROOT32_ENABLE_RENDER_TELEMETRY 0
+#endif
+
+// -----------------------------------------------------------------------------
 // Gameplay Framework Feature Defaults
 // -----------------------------------------------------------------------------
 // By default, the gameplay framework capabilities are disabled. No existing
