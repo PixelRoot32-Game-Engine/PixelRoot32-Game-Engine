@@ -9,6 +9,7 @@
  * This file remains licensed under the MIT License.
  */
 #include "graphics/Renderer.h"
+#include "graphics/PresentBands.h"
 #include "graphics/FontManager.h"
 #include "graphics/TileAnimation.h"
 #include "drivers/esp32/TFT_eSPI_Drawer.h"
@@ -347,7 +348,31 @@ namespace pixelroot32::graphics {
         // for this frame's prev-buffer dirty marks.
         prevXOffset_ = xOffset;
         prevYOffset_ = yOffset;
+
+        if (presentPartial()) {
+            return;
+        }
         getDrawSurface().sendBuffer();
+    }
+
+    bool Renderer::presentPartial() {
+#if PIXELROOT32_ENABLE_PARTIAL_PRESENT
+        if constexpr (pixelroot32::platforms::config::EnablePartialPresent) {
+            // Only when everything outside the bands is provably still on the
+            // panel: a selective clear or a selective restore leaves the rest
+            // of the framebuffer untouched, while a full clearBuffer() (or the
+            // static-layer memcpy, which writes the whole buffer without
+            // marking) makes the whole frame new.
+            if (selectiveRestoreValidThisFrame_) {
+                PresentBands bands;
+                if (buildPresentBands(dirtyGrid, getLogicalHeight(), bands)) {
+                    getDrawSurface().presentBands(bands.spans, bands.count);
+                    return true;
+                }
+            }
+        }
+#endif
+        return false;
     }
 
     void Renderer::drawText(std::string_view text, int16_t x, int16_t y, Color color, uint8_t size) {

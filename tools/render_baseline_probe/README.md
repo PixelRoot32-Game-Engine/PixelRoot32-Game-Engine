@@ -138,6 +138,28 @@ classic board and 98 % on the S3, at 95 % of its 6 554 µs ceiling), and in
 neither does CPU work survive as the dominant term. The rows are what P1 is
 read from; see the analysis write-up for the decision.
 
+## Partial present (P1) on the same rows
+
+The envs build with `-D PIXELROOT32_ENABLE_PARTIAL_PRESENT=1`, so `bbytes` is
+what the frame actually pushed rather than the whole window. Same scenes, same
+boards, one flag apart:
+
+| Board | Scene | fps before | fps after | `bbytes` before | `bbytes` after | `dirty` |
+|-------|-------|-----------|-----------|-----------------|----------------|---------|
+| ESP32-D0WD-V3 | `still` | 35.5 | 64.2 | 115 200 | 53 760 | 0.21 |
+| ESP32-D0WD-V3 | `scroll` | 29.9 | 31.2 | 115 200 | 115 200 | 1.00 |
+| ESP32-D0WD-V3 | `iso` | 31.1 | 42.1 | 115 200 | 65 280 | 0.25 |
+| ESP32-S3 | `still` | 144.7 | 565.5 | 32 768 | 7 405 | 0.038 |
+| ESP32-S3 | `scroll` | 117.9 | 110.7 | 32 768 | 32 768 | 1.00 |
+| ESP32-S3 | `iso` | 116.3 | 178.0 | 32 768 | 20 480 | 0.407 |
+
+`bbytes` falls by the rows the bands cover, not by `dirty`: a band is the full
+width, so three sprites on three different rows cost three strips even though
+they touch 4% of the cells. That is the gap between `dirty` and the byte count,
+and it is why `iso` (25% of cells, but spread over most rows) gains less than
+`still`. `scroll` is unchanged by construction - every row is dirty - which is
+the check that the flag is not simply skipping work.
+
 ## How the telemetry is wired
 
 The probe reads `pixelroot32::core::telemetry` (`include/core/RenderTelemetry.h`),

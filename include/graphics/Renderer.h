@@ -904,6 +904,28 @@ public:
     void endFrame();
 
     /**
+     * @brief Presents the frame, sending only the rows it touched when that is
+     *        provably safe.
+     *
+     * Builds the present bands from the dirty grid and hands them to the
+     * surface, so a frame that touched 4% of the height leaves the other 96% of
+     * the panel bus idle. That is what raises the frame ceiling on the ESP32
+     * boards this engine targets: their SPI transfer, not their CPU, is the wall.
+     *
+     * Requires `PIXELROOT32_ENABLE_PARTIAL_PRESENT`, a surface that can address
+     * row ranges (the default hook presents everything), and a frame whose pixels
+     * outside the bands are still on the panel - which is why it refuses after a
+     * full framebuffer rebuild.
+     *
+     * Engine calls this instead of `DrawSurface::present()` and falls back to the
+     * full present when it returns false.
+     *
+     * @return true when the partial present happened. False means nothing was
+     *         sent and the caller must present the whole frame.
+     */
+    bool presentPartial();
+
+    /**
      * @brief Gets the underlying DrawSurface implementation.
      * @return Reference to the DrawSurface.
      */
