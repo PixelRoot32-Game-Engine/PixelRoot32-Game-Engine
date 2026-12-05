@@ -24,7 +24,7 @@ grid, palette LUT and caches settle.
 |-------|---------------|------------------|
 | `still` | 30×15 tilemap (480×240 world) at a fixed camera plus three 16×16 sprites moving over it | The dominant case in a real game: a mostly static screen. The dirty grid covers only the sprites, so this is where a partial present has the most to save |
 | `scroll` | The same world with the camera panning 3 px/frame | The opposite case. Every pixel of the framebuffer changes every frame, so `dirty_ratio` → 1.0 and a partial present has nothing left to skip |
-| `iso` | A 15×15 isometric room drawn sprite-per-cell (225 `drawSprite` calls of 4bpp diamond tiles) plus one moving 4bpp sprite, camera locked | The expensive static layer. Nothing about the content changes, but it is entirely rebuilt every frame: this is the workload `StaticLayerSnapshot` (P4) exists for |
+| `iso` | A 15×15 isometric room drawn sprite-per-cell (225 `drawSprite` calls of 4bpp diamond tiles) plus one moving 4bpp sprite, camera locked. On a panel narrower than 224 px the room is cut to what fits (8×8 on 128×128) | The expensive static layer. Nothing about the content changes, but it is entirely rebuilt every frame: this is the workload `StaticLayerSnapshot` (P4) exists for |
 
 `iso` is the `iso_dungeon` pattern (sprite-per-cell floor, no `drawTileMap`)
 scaled from 7×7 to 15×15 so the draw cost dominates instead of disappearing into
@@ -65,16 +65,22 @@ behaviour, not a probe artefact.
 
 ## Reading the result
 
-The panel's ceiling is arithmetic, not measurement: 320×240 at 12 bit is 480 B
-per line, 115 200 B per frame, at 55 MHz ≈ **16 760 µs**, i.e. 59.7 FPS. So:
+The panel's ceiling is arithmetic, not measurement. Each env drives a different
+display, so each has its own:
 
-- **`bbytes` = 115 200 and `bwait` ≈ 16 000+** → the frame is wire-bound.
+| Env | Panel | Wire format | Bytes/frame | SPI | Ceiling |
+|-----|-------|-------------|-------------|-----|---------|
+| `esp32dev` | ILI9341 240×320, rotation 3 (320×240 canvas) | 12-bit RGB444 | 115 200 | 55 MHz | ≈ 16 760 µs, 59.7 FPS |
+| `esp32s3` | ST7735 128×128 | RGB565 | 32 768 | 40 MHz | ≈ 6 554 µs, 152.6 FPS |
+
+So:
+
+- **`bwait` approaching that env's ceiling above** → the frame is wire-bound.
   CPU work can be removed for free and FPS will not move. Only fewer bytes
-  (12-bit colour) or fewer pushed bytes per frame (a partial present) raises the
-  ceiling. That is P1's territory.
+  (12-bit colour) or fewer pushed bytes per frame (a partial present) raises
+  the ceiling. That is P1's territory.
 - **`dirty` < ~0.5 in the scene you care about, with `pres` a large
   share of the frame** → a partial present has real headroom: the bus cost that
-  the bus cost that
   survives is roughly `bbytes × dirty` (bands, not cells, so treat it as
   a lower bound on what is left, not a promise).
 - **`dirty` > ~0.8** → P1 buys nothing *in that scene*; the whole panel
@@ -83,7 +89,7 @@ per line, 115 200 B per frame, at 55 MHz ≈ **16 760 µs**, i.e. 59.7 FPS. So:
 - **`dwork` large and `dirty` low in `iso`** → P4 has a real target
   (it can only ever save `dwork`, minus the restore copy) and the decision
   is about DRAM, not speed: the snapshot costs another full logical framebuffer
-  (~76 KB at 320×240), which does not coexist with `StaticLayerSnapshot`.
+  (~76 KB at 320×240, ~16 KB at 128×128).
 
 If both look attractive, prefer the one whose ceiling it changes: P1 removes bus
 bytes (a hard wall); P4 removes CPU work that the deferred DMA has partly hidden
@@ -102,9 +108,35 @@ them.
 - **Audio and game logic.** They are compiled out so `update_us` is the probe's own
   scene switch. A real game's `update` adds to the frame; it does not change the
   bus or the dirty ratio.
-- **Other panels.** The pin map, `SPI_FREQUENCY=55000000` and the 12-bit wire
-  format are the `f1_race` ILI9341 240×320 wiring (rotation 3, so the canvas the
-  game draws to is 320×240). A different panel changes both numbers.
+- **The same panel on both boards.** They are different displays and the
+  scenes follow the canvas: on 128×128 the 15×15 isometric room does not fit
+  (it needs 224 px of width), so it is cut to 8×8 cells and centred, and the
+  still scene's three rows are compressed into 128 px. `iso` therefore compares
+  per-cell cost and coverage, not totals. `bbytes` and the ceiling differ per
+  env by construction (see the table above).
+- **The panel pins and toolchain are per env.** `[env:esp32dev]` is the
+  `f1_race` ILI9341 240×320 wiring at 12 bit; `[env:esp32s3]` is
+  `getting_started/hello_world`'s ST7735 128×128 on HSPI at 40 MHz, including
+  its pinned core (2.0.14) and platform, because DMA on the S3 freezes on newer
+  cores.
+
+## Recorded runs
+
+Averages per scene, one window per second, from `src/main.cpp`'s rows:
+
+| Board | Scene | fps | draw | dwork | pres | bwait | bbytes | dirty |
+|-------|-------|-----|------|-------|------|-------|--------|-------|
+| ESP32-D0WD-V3 @240 | `still` | 35.5 | 2004 | 1890 | 23 425 | 15 741 | 115 200 | 0.21 |
+| ESP32-D0WD-V3 @240 | `scroll` | 29.9 | 9947 | 9765 | 19 974 | 12 190 | 115 200 | 1.00 |
+| ESP32-D0WD-V3 @240 | `iso` | 31.1 | 9061 | 8914 | 19 961 | 12 188 | 115 200 | 0.25 |
+| ESP32-S3 @240 | `still` | 144.7 | 96 | 80 | 6794 | 6188 | 32 768 | 0.038 |
+| ESP32-S3 @240 | `scroll` | 117.9 | 1965 | 1907 | 6498 | 5890 | 32 768 | 1.000 |
+| ESP32-S3 @240 | `iso` | 116.3 | 2076 | 2025 | 6498 | 5891 | 32 768 | 0.407 |
+
+Both boards are wire-bound in `still` (`pres` is 83 % of the frame on the
+classic board and 98 % on the S3, at 95 % of its 6 554 µs ceiling), and in
+neither does CPU work survive as the dominant term. The rows are what P1 is
+read from; see the analysis write-up for the decision.
 
 ## How the telemetry is wired
 

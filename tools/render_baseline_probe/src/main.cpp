@@ -61,14 +61,41 @@ using gfx::Sprite4bpp;
 using gfx::TileMap;
 
 // ---------------------------------------------------------------------------
-// Buttons
+// Board
 // ---------------------------------------------------------------------------
+
+/**
+ * @brief Buttons, per board.
+ *
+ * The probe does not read them (the scenes advance on a timer), but the engine
+ * needs an InputConfig. They still have to avoid the panel's pins: the classic
+ * board's map puts the right button on 14, which is that panel's SCLK, and
+ * re-driving that pin as an input after the display took it stops the SPI clock
+ * and hangs the first present(). The S3 has fewer pins to spare - 19/20 are its
+ * native USB, 26-32 its flash - so it gets its own set.
+ */
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+constexpr int kBtnUp = 4;
+constexpr int kBtnDown = 5;
+constexpr int kBtnLeft = 6;
+constexpr int kBtnRight = 7;
+constexpr int kBtnA = 15;
+constexpr int kBtnB = 16;
+#else
 constexpr int kBtnUp = 32;
 constexpr int kBtnDown = 33;
 constexpr int kBtnLeft = 25;
 constexpr int kBtnRight = 26;
 constexpr int kBtnA = 27;
 constexpr int kBtnB = 13;
+#endif
+
+/// @brief The panel each env compiles TFT_eSPI for.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+constexpr gfx::DisplayType kPanelType = gfx::DisplayType::ST7735;
+#else
+constexpr gfx::DisplayType kPanelType = gfx::DisplayType::ILI9341_2;
+#endif
 
 // ---------------------------------------------------------------------------
 // Scenes
@@ -196,6 +223,9 @@ void buildWorld(BenchMode mode) {
 constexpr int kIsoCells = 15;         ///< 15x15 cells: 225 drawSprite calls per frame.
 constexpr int kIsoOriginX = 120;
 constexpr int kIsoOriginY = 44;
+
+/// Sprite edge in px, i.e. the step between two cells on either axis.
+constexpr int kIsoStepPx = 8;
 
 constexpr int kSpriteBytes = (kTile * kTile) / 2;
 
@@ -490,9 +520,14 @@ void BenchScene::drawStill(gfx::Renderer& renderer) {
     const int x1 = triangle(static_cast<int>(tick_) + 80, 240, 200) + 8;
     const int x2 = triangle(static_cast<int>(tick_) + 160, 240, 200) + 8;
 
-    renderer.drawSprite(kHero, x0, 40, Color::White, false);
-    renderer.drawSprite(kHero, x1, 96, Color::LightBlue, false);
-    renderer.drawSprite(kHero, x2, 152, Color::Gold, false);
+    // Three rows far enough apart that their dirty cells never merge. The
+    // reference canvas is 240 px tall; the S3's 128 px panel cannot hold the
+    // third row at 152, so the same three rows are compressed into it - the
+    // number of moving sprites, not their spacing, is what the scene measures.
+    const bool tall = renderer.getLogicalHeight() >= 240;
+    renderer.drawSprite(kHero, x0, tall ? 40 : 8, Color::White, false);
+    renderer.drawSprite(kHero, x1, tall ? 96 : 48, Color::LightBlue, false);
+    renderer.drawSprite(kHero, x2, tall ? 152 : 88, Color::Gold, false);
 }
 
 /// Same world, camera pans three pixels per frame: every pixel of the
@@ -509,7 +544,8 @@ void BenchScene::drawScroll(gfx::Renderer& renderer) {
     renderer.drawTileMap(gMap, 0, 0, Color::Brown);
     // The hero is drawn in world space, so it is the only element that holds
     // still relative to the camera - and it still moves in screen space.
-    renderer.drawSprite(kHero, cameraX + 100, 120, Color::White, false);
+    renderer.drawSprite(kHero, cameraX + 100, renderer.getLogicalHeight() / 2,
+                        Color::White, false);
     renderer.setDisplayOffset(0, 0);
 }
 
@@ -518,18 +554,31 @@ void BenchScene::drawScroll(gfx::Renderer& renderer) {
 void BenchScene::drawIso(gfx::Renderer& renderer) {
     renderer.setDisplayOffset(0, 0);
 
-    for (int iy = 0; iy < kIsoCells; ++iy) {
-        for (int ix = 0; ix < kIsoCells; ++ix) {
-            const int centerX = kIsoOriginX + (ix - iy) * 8;
-            const int centerY = kIsoOriginY + (ix + iy) * 4;
-            renderer.drawSprite(gIsoTile, centerX - 8, centerY - 3, false);
+    // The room is a diamond: the outermost cells sit 8 px per cell either side
+    // of its centre, so 15 cells need 224 px of width and only fit the 320x240
+    // canvas. On the S3's 128x128 panel the room is cut to the largest count
+    // that fits and centred, so both boards measure a covered canvas rather
+    // than one of them measuring off-screen clipping.
+    const int width = renderer.getLogicalWidth();
+    const int height = renderer.getLogicalHeight();
+    const bool fits = width >= 2 * (kIsoCells - 1) * kIsoStepPx + 2 * kIsoStepPx;
+    const int cells = fits ? kIsoCells : ((width / 2 - kIsoStepPx) / kIsoStepPx + 1);
+    const int originX = fits ? kIsoOriginX : width / 2;
+    const int originY = fits ? kIsoOriginY
+                             : (height - ((cells - 1) * 2 * (kIsoStepPx / 2) + 16)) / 2 + 8;
+
+    for (int iy = 0; iy < cells; ++iy) {
+        for (int ix = 0; ix < cells; ++ix) {
+            const int centerX = originX + (ix - iy) * kIsoStepPx;
+            const int centerY = originY + (ix + iy) * (kIsoStepPx / 2);
+            renderer.drawSprite(gIsoTile, centerX - kIsoStepPx, centerY - 3, false);
         }
     }
 
-    const int ballCell = triangle(static_cast<int>(tick_), 2 * (kIsoCells - 1), kIsoCells - 1);
-    const int ballCenterX = kIsoOriginX + (ballCell - 2) * 8;
-    const int ballCenterY = kIsoOriginY + (ballCell + 2) * 4;
-    renderer.drawSprite(gBall, ballCenterX - 8, ballCenterY - 10, false);
+    const int ballCell = triangle(static_cast<int>(tick_), 2 * (cells - 1), cells - 1);
+    const int ballCenterX = originX + (ballCell - 2) * kIsoStepPx;
+    const int ballCenterY = originY + (ballCell + 2) * (kIsoStepPx / 2);
+    renderer.drawSprite(gBall, ballCenterX - kIsoStepPx, ballCenterY - 10, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +586,7 @@ void BenchScene::drawIso(gfx::Renderer& renderer) {
 // ---------------------------------------------------------------------------
 
 gfx::DisplayConfig gConfig(
-    gfx::DisplayType::ST7789,
+    kPanelType,
     DISPLAY_ROTATION,
     PHYSICAL_DISPLAY_WIDTH,
     PHYSICAL_DISPLAY_HEIGHT,
