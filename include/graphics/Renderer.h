@@ -1453,6 +1453,23 @@ private:
      */
     bool selectiveRestoreValidThisFrame_ = false;
 
+    /**
+     * @brief True when a `LayerType::Static` tilemap was drawn this frame.
+     *
+     * A static layer assumes it covers its cells, so it paints them without
+     * marking the dirty grid. When its image changes - the camera moved and the
+     * static-layer cache rebuilt, a tilemap was swapped, a stepped animation of
+     * it advanced - the rows it rewrote appear in neither `curr` nor `prev`, and
+     * a row-banded present would leave the previous image on the panel for every
+     * row the dynamic content did not happen to touch.
+     *
+     * Set by every `drawTileMap()` overload handed Static, cleared by
+     * `beginFrame()`, and consulted by `presentPartial()`. The static-layer
+     * cache's memcpy of an unchanged snapshot does not go through
+     * `drawTileMap()`, so a frame that only restores it still presents in bands.
+     */
+    bool staticLayerDrawnThisFrame_ = false;
+
     // Sprite palette slot context for multi-palette sprites
     static constexpr uint8_t kSpritePaletteSlotContextInactive = 0xFF;
     uint8_t currentSpritePaletteSlot = kSpritePaletteSlotContextInactive;
@@ -1462,6 +1479,15 @@ private:
 
     void ensureDirtyGridSized();
     void markDirtyLogicalRect(int x, int y, int w, int h);
+
+    /**
+     * @brief Records the layer type of a tilemap drawn this frame.
+     *
+     * Only `LayerType::Static` matters: it paints its cells without marking
+     * them, so the frame cannot be presented in row bands (see
+     * `staticLayerDrawnThisFrame_`).
+     */
+    void noteLayerDrawn(LayerType layerType);
     void drawDebugDirtyCellOverlay();
     void clearDirtyCellsFramebuffer8();
 

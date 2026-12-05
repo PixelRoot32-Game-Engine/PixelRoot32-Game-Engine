@@ -114,6 +114,12 @@ namespace pixelroot32::graphics {
         }
     }
 
+    void Renderer::noteLayerDrawn(LayerType layerType) {
+        if (layerType == LayerType::Static) {
+            staticLayerDrawnThisFrame_ = true;
+        }
+    }
+
     void Renderer::markDirtyLogicalRect(int x, int y, int w, int h) {
         if constexpr (!pixelroot32::platforms::config::EnableDirtyRegions) {
             (void)x;
@@ -252,6 +258,7 @@ namespace pixelroot32::graphics {
         // Whatever path this frame takes below, assume it wipes everything until
         // proven otherwise. Only the two selective outcomes set this true.
         selectiveRestoreValidThisFrame_ = false;
+        staticLayerDrawnThisFrame_ = false;
 
 #if PIXELROOT32_ENABLE_RENDER_TELEMETRY
         // Times the clear (or selective restore) on its own, so a harness can
@@ -360,10 +367,19 @@ namespace pixelroot32::graphics {
         if constexpr (pixelroot32::platforms::config::EnablePartialPresent) {
             // Only when everything outside the bands is provably still on the
             // panel: a selective clear or a selective restore leaves the rest
-            // of the framebuffer untouched, while a full clearBuffer() (or the
-            // static-layer memcpy, which writes the whole buffer without
-            // marking) makes the whole frame new.
-            if (selectiveRestoreValidThisFrame_) {
+            // of the framebuffer untouched, while a full clearBuffer() makes
+            // the whole frame new.
+            //
+            // A frame that drew a `LayerType::Static` layer is refused too. Such
+            // a layer assumes it covers its cells and paints them without
+            // marking the grid, so when its image changes - the camera moved and
+            // the static-layer cache rebuilt, a tilemap was swapped, a stepped
+            // animation of it advanced - the rows it rewrote are in neither curr
+            // nor prev. Banding those rows would leave the previous image on the
+            // panel until something dynamic happened to mark over it. The
+            // static-layer cache's memcpy of an unchanged snapshot is the one
+            // case that is safe, and it does not go through drawTileMap().
+            if (selectiveRestoreValidThisFrame_ && !staticLayerDrawnThisFrame_) {
                 PresentBands bands;
                 if (buildPresentBands(dirtyGrid, getLogicalHeight(), bands)) {
                     getDrawSurface().presentBands(bands.spans, bands.count);
@@ -994,6 +1010,7 @@ namespace pixelroot32::graphics {
                                  int originY,
                                  Color color,
                                  LayerType layerType) {
+        noteLayerDrawn(layerType);
         if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
             map.tileWidth == 0 || map.tileHeight == 0 ||
@@ -1058,6 +1075,7 @@ namespace pixelroot32::graphics {
     }
 
     void Renderer::drawTileMap(const TileMap2bpp& map, int originX, int originY, LayerType layerType) {
+        noteLayerDrawn(layerType);
         if constexpr (pixelroot32::platforms::config::Enable2BppSprites) {
         if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
@@ -1153,6 +1171,7 @@ namespace pixelroot32::graphics {
     }
 
     void Renderer::drawTileMap(const TileMap4bpp& map, int originX, int originY, LayerType layerType) {
+        noteLayerDrawn(layerType);
         if constexpr (pixelroot32::platforms::config::Enable4BppSprites) {
             if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
@@ -1255,6 +1274,7 @@ namespace pixelroot32::graphics {
                                              LayerType layerType,
                                              const pixelroot32::math::ProjectionSpec& projection,
                                              Color color) {
+        noteLayerDrawn(layerType);
         if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
             map.tileWidth == 0 || map.tileHeight == 0 ||
