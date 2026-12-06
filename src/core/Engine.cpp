@@ -324,8 +324,12 @@ namespace pixelroot32::core {
                     t3 = pixelroot32::platforms::config::profilerMicros();
                 }
 
-                // Present frame (TFT_eSPI)
-                drawer->present();
+                // Present frame (TFT_eSPI). The renderer answers true when it
+                // sent only the rows the frame touched; otherwise the whole
+                // window has to go.
+                if (!renderer.presentPartial()) {
+                    drawer->present();
+                }
 #ifdef PIXELROOT32_DRAIN_PRESENT
                 // Opt-in: close the transfer immediately instead of leaving its
                 // tail to overlap the next frame's draw work. Costs the overlap,

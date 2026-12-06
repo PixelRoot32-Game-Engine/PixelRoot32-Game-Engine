@@ -36,6 +36,7 @@
 #include "core/RenderTelemetry.h"
 #include "core/Scene.h"
 #include "graphics/Renderer.h"
+#include "graphics/StaticLayerSnapshot.h"
 #include "input/InputConfig.h"
 
 /// Seconds each scene runs before the probe advances to the next one.
@@ -430,11 +431,26 @@ void onFrame(const telemetry::FrameTelemetry& frame) {
 // Scene
 // ---------------------------------------------------------------------------
 
+/// The engine object is defined at the bottom of this translation unit; forward
+/// declare it so BenchScene::init() can allocate the snapshot against the
+/// renderer it owns. Both the declaration and the definition live in this
+/// anonymous namespace, so they bind to the same internal-linkage object.
+extern pr32::core::Engine gEngine;
+
+#if PROBE_STATIC_SNAPSHOT
+/// Framebuffer cache for the iso room (P4). Captured once after the room is
+/// drawn, restored instead of the 225 per-cell drawSprite calls every later
+/// frame. The moving ball is drawn after the restore/capture split, so it is
+/// never part of the snapshot.
+pixelroot32::graphics::StaticLayerSnapshot gIsoSnapshot;
+#endif
+
 class BenchScene : public pr32::core::Scene {
 public:
     void init() override;
     void update(unsigned long deltaTime) override;
     void draw(gfx::Renderer& renderer) override;
+    void adviseFramebufferBeforeBeginFrame(gfx::Renderer& renderer) override;
 
 private:
     uint32_t tick_ = 0;
@@ -442,6 +458,8 @@ private:
     void drawStill(gfx::Renderer& renderer);
     void drawScroll(gfx::Renderer& renderer);
     void drawIso(gfx::Renderer& renderer);
+    void drawIsoRoom(gfx::Renderer& renderer);
+    void drawIsoBall(gfx::Renderer& renderer);
 };
 
 void BenchScene::init() {
@@ -454,6 +472,15 @@ void BenchScene::init() {
     gSceneFrames = 0;
     gModeStartMs = millis();
     restartWindow(gModeStartMs);
+
+#if PROBE_STATIC_SNAPSHOT
+    // Allocate off the game loop (Scene::init contract). A failure is not fatal:
+    // restore() keeps reporting cold, the probe redraws the room every frame and
+    // the numbers simply show no P4 gain.
+    if (!gIsoSnapshot.allocateForRenderer(gEngine.getRenderer())) {
+        logging::log(logging::LogLevel::Error, "# snapshot allocate failed");
+    }
+#endif
 }
 
 void BenchScene::update(unsigned long deltaTime) {
@@ -470,6 +497,16 @@ void BenchScene::update(unsigned long deltaTime) {
                              static_cast<uint8_t>(BenchMode::Count);
         gMode = static_cast<BenchMode>(next);
         buildWorld(gMode);
+        // The room is rebuilt per entry, so a fresh capture on the next iso
+        // frame is simpler (and correct) than reasoning about what changed.
+#if PROBE_STATIC_SNAPSHOT
+        // Redraw and re-capture the room on every entry. A wholesale snapshot
+        // restore paints the framebuffer without marking the dirty rows, and
+        // partial present would never send those rows; redrawing the room marks
+        // them. The cold path captures right after the redraw, before the ball.
+        gIsoSnapshot.invalidate();
+        gEngine.getRenderer().forceFullRedraw();
+#endif
         gModeStartMs = now;
         gSceneFrames = 0;
         restartWindow(now);
@@ -549,36 +586,101 @@ void BenchScene::drawScroll(gfx::Renderer& renderer) {
     renderer.setDisplayOffset(0, 0);
 }
 
-/// Locked camera and an expensive static layer: 225 4bpp sprite draws rebuild
-/// the floor every frame. This is the shape StaticLayerSnapshot (P4) targets.
-void BenchScene::drawIso(gfx::Renderer& renderer) {
-    renderer.setDisplayOffset(0, 0);
+/// @brief Room geometry, shared by the room and the ball.
+///
+/// The room is a diamond: the outermost cells sit 8 px per cell either side of
+/// its centre, so 15 cells need 224 px of width and only fit the 320x240 canvas.
+/// On the S3's 128x128 panel the room is cut to the largest count that fits and
+/// centred, so both boards measure a covered canvas rather than one of them
+/// measuring off-screen clipping.
+///
+/// Computed from the renderer each frame, once here, so the room and the ball
+/// cannot drift apart: the ball is placed against the same origin/cells the
+/// room (and its snapshot) used.
+struct IsoGeometry {
+    int cells;
+    int originX;
+    int originY;
+};
 
-    // The room is a diamond: the outermost cells sit 8 px per cell either side
-    // of its centre, so 15 cells need 224 px of width and only fit the 320x240
-    // canvas. On the S3's 128x128 panel the room is cut to the largest count
-    // that fits and centred, so both boards measure a covered canvas rather
-    // than one of them measuring off-screen clipping.
+IsoGeometry isoGeometry(gfx::Renderer& renderer) {
     const int width = renderer.getLogicalWidth();
     const int height = renderer.getLogicalHeight();
     const bool fits = width >= 2 * (kIsoCells - 1) * kIsoStepPx + 2 * kIsoStepPx;
-    const int cells = fits ? kIsoCells : ((width / 2 - kIsoStepPx) / kIsoStepPx + 1);
-    const int originX = fits ? kIsoOriginX : width / 2;
-    const int originY = fits ? kIsoOriginY
-                             : (height - ((cells - 1) * 2 * (kIsoStepPx / 2) + 16)) / 2 + 8;
+    IsoGeometry geo;
+    geo.cells = fits ? kIsoCells : ((width / 2 - kIsoStepPx) / kIsoStepPx + 1);
+    geo.originX = fits ? kIsoOriginX : width / 2;
+    geo.originY = fits
+        ? kIsoOriginY
+        : (height - ((geo.cells - 1) * 2 * (kIsoStepPx / 2) + 16)) / 2 + 8;
+    return geo;
+}
 
-    for (int iy = 0; iy < cells; ++iy) {
-        for (int ix = 0; ix < cells; ++ix) {
-            const int centerX = originX + (ix - iy) * kIsoStepPx;
-            const int centerY = originY + (ix + iy) * (kIsoStepPx / 2);
+/// The static floor only: 225 (or fewer) 4bpp diamond sprites. Nothing here
+/// moves, which is why P4 can cache the result.
+void BenchScene::drawIsoRoom(gfx::Renderer& renderer) {
+    const IsoGeometry geo = isoGeometry(renderer);
+    for (int iy = 0; iy < geo.cells; ++iy) {
+        for (int ix = 0; ix < geo.cells; ++ix) {
+            const int centerX = geo.originX + (ix - iy) * kIsoStepPx;
+            const int centerY = geo.originY + (ix + iy) * (kIsoStepPx / 2);
             renderer.drawSprite(gIsoTile, centerX - kIsoStepPx, centerY - 3, false);
         }
     }
+}
 
-    const int ballCell = triangle(static_cast<int>(tick_), 2 * (cells - 1), cells - 1);
-    const int ballCenterX = originX + (ballCell - 2) * kIsoStepPx;
-    const int ballCenterY = originY + (ballCell + 2) * (kIsoStepPx / 2);
+/// The one moving actor, drawn on top of the restored room.
+void BenchScene::drawIsoBall(gfx::Renderer& renderer) {
+    const IsoGeometry geo = isoGeometry(renderer);
+    // Time-based and sub-cell: at 600+ fps a frame-based triangle read as a
+    // strobe, and a cell-granular one (one 8 px step every ~100 ms) read as a
+    // stutter. A 0.8 s round trip interpolated in 1/16-cell steps is smooth at
+    // any frame rate.
+    constexpr uint32_t kPeriodMs = 800u;
+    constexpr int kSub = 16;
+    const uint32_t phase = millis() % kPeriodMs;
+    const uint32_t half = kPeriodMs / 2u;
+    const uint32_t tri = (phase < half)
+        ? static_cast<uint32_t>(static_cast<uint64_t>(phase) * kSub / half)
+        : static_cast<uint32_t>(static_cast<uint64_t>(kPeriodMs - phase) * kSub / half);
+    const int64_t q = static_cast<int64_t>(tri) * (geo.cells - 1); // 0 .. (cells-1)*kSub
+    const int ballCenterX = geo.originX + static_cast<int>(((q - 2 * kSub) * kIsoStepPx) / kSub);
+    const int ballCenterY = geo.originY + static_cast<int>(((q + 2 * kSub) * (kIsoStepPx / 2)) / kSub);
     renderer.drawSprite(gBall, ballCenterX - kIsoStepPx, ballCenterY - 10, false);
+}
+
+/// Locked camera and an expensive static layer: 225 4bpp sprite draws rebuild
+/// the floor every frame. This is the shape StaticLayerSnapshot (P4) targets.
+///
+/// With P4 on, a warm snapshot restores the room and only the ball is drawn; a
+/// cold frame draws the room, captures it BEFORE the ball, then draws the ball -
+/// so the ball is never part of what every later frame restores.
+void BenchScene::drawIso(gfx::Renderer& renderer) {
+    renderer.setDisplayOffset(0, 0);
+
+#if PROBE_STATIC_SNAPSHOT
+    if (!gIsoSnapshot.restore(renderer)) {
+        // Capture from a known-clean buffer: whatever was on screen before the
+        // cold frame (a ball from a previous entry, another scene) must not be
+        // baked into the snapshot.
+        renderer.getDrawSurface().clearBuffer();
+        drawIsoRoom(renderer);
+        gIsoSnapshot.capture(renderer);
+    }
+    drawIsoBall(renderer);
+#else
+    drawIsoRoom(renderer);
+    drawIsoBall(renderer);
+#endif
+}
+
+/// Only advise clear suppression in iso: the snapshot restores the iso room, but
+/// on any other scene it holds a stale room and must not skip the clear.
+void BenchScene::adviseFramebufferBeforeBeginFrame(gfx::Renderer& renderer) {
+    // Deliberately not forwarded: suppressing the clear saved ~50 us per frame
+    // but relied on the advice frame and the restore frame agreeing. The
+    // selective clear already blanks exactly the cells restore() repaints.
+    (void)renderer;
 }
 
 // ---------------------------------------------------------------------------
@@ -618,6 +720,11 @@ void say(const char* format, ...) {
 }  // namespace
 
 void setup() {
+    // Optional CPU clock pin, for the throttled arms. Must run before the
+    // boot line reads ESP.getCpuFreqMHz(), so it is the first statement.
+#if defined(PROBE_CPU_MHZ)
+    setCpuFrequencyMhz(PROBE_CPU_MHZ);
+#endif
     Serial.begin(115200);
     delay(1500);
 

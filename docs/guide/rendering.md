@@ -488,7 +488,7 @@ build_flags =
 
 When using the Dirty Region pipeline, you must classify elements via the `LayerType` enum when drawing to optimize tracking:
 
-- **`LayerType::Static`**: For backgrounds or static HUD elements. They are drawn to the framebuffer but do **not** mark their corresponding cells as dirty, minimizing tracking overhead.
+- **`LayerType::Static`**: For backgrounds or static HUD elements. They are drawn to the framebuffer but do **not** mark their corresponding cells as dirty, minimizing tracking overhead. A frame that draws a Static tilemap layer is refused by partial present, so that frame presents whole.
 - **`LayerType::Dynamic`**: For moving sprites or animations. Their bounding boxes automatically mark intersecting 8x8 cells as dirty, ensuring they are redrawn next frame.
 
 Classify tilemaps when drawing to optimize tracking:
@@ -500,6 +500,10 @@ renderer.drawTileMap(backgroundMap, 0, 0, Color::WHITE, LayerType::Static);
 // Dynamic sprites - move every frame, mark their cells as dirty
 renderer.drawTileMap(playerSprite, x, y, Color::WHITE, LayerType::Dynamic);
 ```
+
+### Partial Present
+
+With dirty regions on, `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` sends only the rows the frame actually touched. `Renderer::presentPartial()` turns the dirty grid into at most 8 row bands (`PresentBands::kMaxBands`) and the TFT_eSPI driver opens one address window per band; full and partial presentation share the same block pipeline. It falls back to a full frame when the bands cover 0.75 or more of the height, when the grid is fully dirty, or when nothing was marked, and it costs no extra RAM. The flag requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1` — without it the feature is a silent no-op — and needs a row-addressable driver (`TFT_eSPI_Drawer`); the `DrawSurface::presentBands()` default ignores the spans and presents the full frame. See [Driver Layer](../architecture/layer-drivers.md#tft_espi-driver).
 
 ### When to Call forceFullRedraw()
 

@@ -138,6 +138,88 @@ classic board and 98 % on the S3, at 95 % of its 6 554 µs ceiling), and in
 neither does CPU work survive as the dominant term. The rows are what P1 is
 read from; see the analysis write-up for the decision.
 
+## Partial present (P1) on the same rows
+
+The envs build with `-D PIXELROOT32_ENABLE_PARTIAL_PRESENT=1`, so `bbytes` is
+what the frame actually pushed rather than the whole window. Same scenes, same
+boards, one flag apart:
+
+| Board | Scene | fps before | fps after | `bbytes` before | `bbytes` after | `dirty` |
+|-------|-------|-----------|-----------|-----------------|----------------|---------|
+| ESP32-D0WD-V3 | `still` | 35.5 | 64.2 | 115 200 | 53 760 | 0.21 |
+| ESP32-D0WD-V3 | `scroll` | 29.9 | 31.2 | 115 200 | 115 200 | 1.00 |
+| ESP32-D0WD-V3 | `iso` | 31.1 | 42.1 | 115 200 | 65 280 | 0.25 |
+| ESP32-S3 | `still` | 144.7 | 565.5 | 32 768 | 7 405 | 0.038 |
+| ESP32-S3 | `scroll` | 117.9 | 110.7 | 32 768 | 32 768 | 1.00 |
+| ESP32-S3 | `iso` | 116.3 | 178.0 | 32 768 | 20 480 | 0.407 |
+
+`bbytes` falls by the rows the bands cover, not by `dirty`: a band is the full
+width, so three sprites on three different rows cost three strips even though
+they touch 4% of the cells. That is the gap between `dirty` and the byte count,
+and it is why `iso` (25% of cells, but spread over most rows) gains less than
+`still`. `scroll` is unchanged by construction - every row is dirty - which is
+the check that the flag is not simply skipping work.
+
+## Scaled probe env (`esp32s3_scaled`)
+
+`[env:esp32s3_scaled]` extends `[env:esp32s3]` but sets `LOGICAL_WIDTH` and
+`LOGICAL_HEIGHT` to 100, so the driver renders a 100×100 logical framebuffer and
+scales it onto the unchanged 128×128 ST7735. Because 128/100 is not an integer,
+this takes the fractional nearest-neighbour path (the `yLUT` branch, a 1.28×
+factor) rather than the 1:1 or integer 2× fast paths the full-resolution envs
+use. Its purpose is to exercise that fractional scaling together with a partial
+present.
+
+With P1 off, `bbytes` is the whole window: 128×128×2 = 32 768 B. With P1 on,
+`bbytes` is only the banded rows the dirty grid maps onto physical rows, so it
+drops below 32 768 in `still` and `iso` and stays at 32 768 in `scroll`. A band
+is mapped through `yLUT` to whole physical rows, so the byte count is always a
+multiple of 128×2 = 256 B; the band counts are the rows the map covered, not a
+fraction. The CSV cannot show image correctness, so watch the panel for shear or
+a missing physical row at a band edge - that is what the fractional map can get
+wrong.
+
+## Static-layer snapshot (P4) in `iso`
+
+`[env:esp32s3_p4]` and `[env:esp32dev_p4]` build the same probe with
+`-D PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT=1 -D PROBE_STATIC_SNAPSHOT=1`. With
+the flag on, `iso` stops rebuilding its 225-cell room every frame:
+
+- **Cold frame** (scene entry, or after any mode change): `restore()` reports
+  cold, so the room is drawn as before, *then captured* into a full logical
+  framebuffer, and only then is the ball drawn. Because the capture happens
+  between the room and the ball, the ball is never part of the snapshot.
+- **Warm frames**: `restore()` repaints the room from the snapshot - with dirty
+  regions on, only the cells last frame's ball dirtied - and the ball is drawn
+  on top. The room's draw cost (`dwork`) collapses to a memcpy of the touched
+  cells.
+
+`Scene::adviseFramebufferBeforeBeginFrame()` forwards to the snapshot **only in
+`iso`**, so `beginFrame()` may skip its clear on frames the restore covers; on
+`still`/`scroll` this stays silent so a stale room is never restored over them.
+The snapshot is invalidated on every mode change, so each `iso` entry starts
+from a fresh cold capture.
+
+What this should look like on the panel: the room is **identical** to the
+non-P4 `iso` (same diamond, same cells), the **ball keeps moving**, and there is
+**no trail** - a trail would mean the restore is not repainting the cells the
+ball left. Read the `iso` rows with the flag on and off for the same board: P4
+can only remove up to `dwork` (minus the restore copy), and `bbytes`/`pres` only
+change if the removed CPU work was what held the frame rate back.
+
+The two CPU-throttled envs (`esp32dev_80`, `esp32dev_p4_80`) pin the core to
+80 MHz via `-D PROBE_CPU_MHZ=80`, to expose the CPU-bound side of the same
+scene - the slower the CPU, the larger the `dwork` P4 has to remove.
+
+| Env | Board | Panel | CPU | P4 |
+|-----|-------|-------|-----|----|
+| `esp32s3` | ESP32-S3 | ST7735 128×128 | 240 MHz | off |
+| `esp32s3_p4` | ESP32-S3 | ST7735 128×128 | 240 MHz | **on** |
+| `esp32dev_80` | ESP32 | ILI9341 320×240 | 80 MHz | off |
+| `esp32dev_p4_80` | ESP32 | ILI9341 320×240 | 80 MHz | **on** |
+| `esp32dev` | ESP32 | ILI9341 320×240 | 240 MHz | off |
+| `esp32dev_p4` | ESP32 | ILI9341 320×240 | 240 MHz | **on** |
+
 ## How the telemetry is wired
 
 The probe reads `pixelroot32::core::telemetry` (`include/core/RenderTelemetry.h`),

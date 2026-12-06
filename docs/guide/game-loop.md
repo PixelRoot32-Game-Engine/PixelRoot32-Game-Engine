@@ -160,14 +160,18 @@ flowchart TB
 
 ### 5. Present Phase
 
+Presentation is not part of `Engine::draw()`. After `draw()` returns, `Engine::run()` asks the renderer to send only the rows the frame touched, and falls back to a full-frame push when the bands are not safe:
+
 ```cpp
-void Renderer::endFrame() {
-    // Draw dirty cell debug overlay if enabled
-    // drawer->drawDebugOverlay();
-    
-    drawer->present();  // Send to display
+// Engine::run(), after Engine::draw()
+if (!renderer.presentPartial()) {
+    drawer->present();
 }
 ```
+
+`Renderer::endFrame()` exposes the same rule for renderer-side callers — it calls `presentPartial()` and falls back to `getDrawSurface().sendBuffer()` — but `Engine::run()` does not call it: the engine presents directly through the drawer, which is why the partial-present decision lives in `Renderer::presentPartial()`.
+
+With `PIXELROOT32_ENABLE_PARTIAL_PRESENT` off, `presentPartial()` is a no-op and every frame goes out whole. When a scene reports `shouldRedrawFramebuffer() == false`, the engine skips `draw()` and `present()` and calls `drawer->flushPendingTransfers()` instead, so the in-flight DMA block does not hold the bus.
 
 On ESP32 with TFT_eSPI:
 - **DMA transfer**: Non-blocking SPI transmission
