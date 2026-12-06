@@ -87,9 +87,11 @@ void DirtyGrid::freeBuffers() {
 bool DirtyGrid::init(int screenW, int screenH) {
     assert(screenW > 0 && screenH > 0);
     freeBuffers();
-    // Divide pixels by cell size to get number of cells (not ceildiv)
-    const int c = screenW / static_cast<int>(CELL_W);
-    const int r = screenH / static_cast<int>(CELL_H);
+    // Round up so the grid covers a partial edge cell: the span sweep clips it
+    // against the framebuffer, and partial present would otherwise never send
+    // the right/bottom strip that falls outside the floored cell count.
+    const int c = (screenW + static_cast<int>(CELL_W) - 1) / static_cast<int>(CELL_W);
+    const int r = (screenH + static_cast<int>(CELL_H) - 1) / static_cast<int>(CELL_H);
     if (c > 255 || r > 255) {
         return false;
     }

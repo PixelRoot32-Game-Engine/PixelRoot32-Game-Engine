@@ -229,7 +229,7 @@ void test_dirty_grid_clear_partial_byte_row_end(void) {
     DirtyGrid g;
     constexpr int kW = 30;
     constexpr int kH = 8;
-    (void)g.init(kW, kH);  // 3 cols → 1 byte (3/8 ceiling = 1)
+    (void)g.init(kW, kH);  // 4 cols → 1 byte (ceil(30/8) = 4)
     uint8_t buf[kW * kH];
     std::memset(buf, 0xFFu, sizeof(buf));
 
@@ -331,6 +331,166 @@ void test_dirty_grid_clear_prev_nullptr(void) {
         TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xFFu, buf[i],
             "Buffer should be untouched when prev=nullptr");
     }
+}
+
+// =============================================================================
+// Partial edge cell: a logical surface that is not a multiple of the 8px cell
+// must still be fully covered. The sweep clips the partial cell against the
+// framebuffer, so the grid must include it; otherwise the right/bottom strip is
+// never cleared or restored.
+// =============================================================================
+
+// ceil(100/8) = 13, not the floored 12.
+void test_dirty_grid_init_partial_edge_rounds_up(void) {
+    DirtyGrid g;
+    (void)g.init(100, 100);
+    TEST_ASSERT_EQUAL_UINT8(13, g.getCols());
+    TEST_ASSERT_EQUAL_UINT8(13, g.getRows());
+}
+
+// A draw at the last pixel must mark the partial edge cell.
+void test_dirty_grid_mark_rect_marks_partial_edge_cell(void) {
+    DirtyGrid g;
+    (void)g.init(100, 100);
+    g.markRect(99, 99, 1, 1);
+    g.swapAndClear();
+    TEST_ASSERT_TRUE(g.isPrevDirty(12, 12));
+}
+
+// The selective clear must blank the partial 4x4 corner (pixels 96..99) and
+// leave the last fully-covered cell's corner (95,95) untouched.
+void test_dirty_grid_clear_covers_partial_corner(void) {
+    DirtyGrid g;
+    constexpr int kW = 100;
+    constexpr int kH = 100;
+    (void)g.init(kW, kH);
+    uint8_t buf[kW * kH];
+    std::memset(buf, 0xFFu, sizeof(buf));
+
+    g.markRect(99, 99, 1, 1);
+    g.swapAndClear();
+    g.clearFramebuffer8FromPrev(buf, kW, kH, 0);
+
+    for (int y = 96; y < 100; ++y) {
+        for (int x = 96; x < 100; ++x) {
+            TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, buf[y * kW + x],
+                "Partial corner pixels should be cleared");
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xFFu, buf[95 * kW + 95],
+        "Unmarked pixel above the partial cell should be untouched");
+}
+
+// The restore must copy the partial 4x4 corner from the snapshot and leave
+// (95,95) alone.
+void test_dirty_grid_restore_covers_partial_corner(void) {
+    DirtyGrid g;
+    constexpr int kW = 100;
+    constexpr int kH = 100;
+    (void)g.init(kW, kH);
+    uint8_t fb[kW * kH];
+    uint8_t snap[kW * kH];
+    std::memset(fb, 0xFFu, sizeof(fb));
+    std::memset(snap, 0x11u, sizeof(snap));
+
+    g.markRect(99, 99, 1, 1);
+    g.swapAndClear();
+    g.restoreFramebuffer8FromPrev(fb, snap, kW, kH);
+
+    for (int y = 96; y < 100; ++y) {
+        for (int x = 96; x < 100; ++x) {
+            TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x11u, fb[y * kW + x],
+                "Partial corner pixels should come from the snapshot");
+        }
+    }
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xFFu, fb[95 * kW + 95],
+        "Unmarked pixel above the partial cell should be untouched");
+}
+
+// The cell-count limit is applied to the ceiled count: a width that floors to
+// 255 but ceils to 256 must be rejected rather than silently under-covered.
+void test_dirty_grid_init_cell_limit_is_ceiled(void) {
+    DirtyGrid g;
+    TEST_ASSERT_TRUE(g.init(2040, 8));
+    TEST_ASSERT_EQUAL_UINT8(255, g.getCols());
+    TEST_ASSERT_EQUAL_UINT8(1, g.getRows());
+
+    TEST_ASSERT_FALSE(g.init(2041, 8));
+    TEST_ASSERT_EQUAL_UINT8(0, g.getCols());
+    TEST_ASSERT_EQUAL_UINT8(0, g.getRows());
+}
+
+// markAll() drives the full 13x13 grid; the sweep must never write past the
+// 100x100 framebuffer into the canary bytes on either side.
+void test_dirty_grid_partial_edge_clear_writes_in_bounds(void) {
+    DirtyGrid g;
+    constexpr int kW = 100;
+    constexpr int kH = 100;
+    (void)g.init(kW, kH);
+
+    static uint8_t buf[kW * kH + 2];
+    std::memset(buf, 0xFFu, sizeof(buf));
+    buf[0] = 0xAAu;
+    buf[kW * kH + 1] = 0xBBu;
+    uint8_t* fb = buf + 1;
+
+    g.markAll();
+    g.swapAndClear();
+    g.clearFramebuffer8FromPrev(fb, kW, kH, 0);
+
+    for (int i = 0; i < kW * kH; ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, fb[i],
+            "Whole framebuffer should be cleared by markAll");
+    }
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xAAu, buf[0],
+        "Leading canary must be untouched");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xBBu, buf[kW * kH + 1],
+        "Trailing canary must be untouched");
+}
+
+// Same bounds guard for the restore sweep.
+void test_dirty_grid_partial_edge_restore_writes_in_bounds(void) {
+    DirtyGrid g;
+    constexpr int kW = 100;
+    constexpr int kH = 100;
+    (void)g.init(kW, kH);
+
+    static uint8_t buf[kW * kH + 2];
+    static uint8_t snap[kW * kH];
+    std::memset(buf, 0xFFu, sizeof(buf));
+    buf[0] = 0xAAu;
+    buf[kW * kH + 1] = 0xBBu;
+    uint8_t* fb = buf + 1;
+    std::memset(snap, 0x5Au, sizeof(snap));
+
+    g.markAll();
+    g.swapAndClear();
+    g.restoreFramebuffer8FromPrev(fb, snap, kW, kH);
+
+    for (int i = 0; i < kW * kH; ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x5Au, fb[i],
+            "Whole framebuffer should be restored from the snapshot by markAll");
+    }
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xAAu, buf[0],
+        "Leading canary must be untouched");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xBBu, buf[kW * kH + 1],
+        "Trailing canary must be untouched");
+}
+
+// A rect touching the last valid cell marks it; one starting past the ceiled
+// grid marks nothing.
+void test_dirty_grid_partial_edge_mark_bounds(void) {
+    DirtyGrid g;
+    (void)g.init(100, 100);
+    g.markRect(99, 99, 1, 1);
+    g.swapAndClear();
+    TEST_ASSERT_TRUE(g.isPrevDirty(12, 12));
+
+    DirtyGrid g2;
+    (void)g2.init(100, 100);
+    g2.markRect(104, 104, 4, 4);
+    g2.swapAndClear();
+    TEST_ASSERT_EQUAL_UINT32(0u, g2.countPrevMarkedCells());
 }
 
 // =============================================================================
@@ -526,6 +686,18 @@ int main() {
     RUN_TEST(test_dirty_grid_restore_null_snapshot_is_noop);
     RUN_TEST(test_dirty_grid_restore_prev_nullptr);
     RUN_TEST(test_dirty_grid_restore_no_marked_cells_leaves_framebuffer);
+
+    // Partial edge cell coverage (non-multiple-of-8 logical surface)
+    RUN_TEST(test_dirty_grid_init_partial_edge_rounds_up);
+    RUN_TEST(test_dirty_grid_mark_rect_marks_partial_edge_cell);
+    RUN_TEST(test_dirty_grid_clear_covers_partial_corner);
+    RUN_TEST(test_dirty_grid_restore_covers_partial_corner);
+
+    // Reviewer-requested partial-edge probes
+    RUN_TEST(test_dirty_grid_init_cell_limit_is_ceiled);
+    RUN_TEST(test_dirty_grid_partial_edge_clear_writes_in_bounds);
+    RUN_TEST(test_dirty_grid_partial_edge_restore_writes_in_bounds);
+    RUN_TEST(test_dirty_grid_partial_edge_mark_bounds);
 
     return UNITY_END();
 }
