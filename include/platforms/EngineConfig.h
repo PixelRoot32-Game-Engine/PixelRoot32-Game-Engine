@@ -506,6 +506,16 @@ namespace pixelroot32::platforms::config {
     inline constexpr bool EnableProfiling = false;
     #endif
 
+    #if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+
+    /** @brief Type-safe access to EnableRenderTelemetry configuration. */
+    inline constexpr bool EnableRenderTelemetry = true;
+    #else
+
+    /** @brief Type-safe access to EnableRenderTelemetry configuration. */
+    inline constexpr bool EnableRenderTelemetry = false;
+    #endif
+
     #if PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING && defined(PIXELROOT32_DEBUG_MODE)
 
     /** @brief Type-safe access to EnableDirtyRegionProfiling configuration. */
