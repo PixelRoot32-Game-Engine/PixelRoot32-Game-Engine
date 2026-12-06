@@ -243,6 +243,10 @@ To ensure high performance on ESP32, PixelRoot32 enforces strict development pat
 
 ## 🕒 Changelog
 
+## Unreleased
+
+A minor release: **the 2D render baseline**. Per-frame render telemetry, opt-in row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, the dirty-grid partial-cell fix and a non-blocking logger. It also ships the `examples/camera` off/on harness for the classic ILI9341 and the S3 ST7735 test boards.
+
 ## 1.16.0
 
 A minor release: **an opt-in microSD backend for persistence**, plus build tooling. `persistence::SdSlotStore` (flag `PIXELROOT32_ENABLE_SD_STORAGE`, ESP32 only) keeps one FAT file per save slot and mounts from a plain-data `SdConfig`, so the adapter carries no board pin; a missing or unmountable card answers `Unavailable` and the game keeps running on defaults. `examples/platformer` puts `KinematicActor`, `RigidActor` and `StaticActor` in the scene they were designed for, `examples/esp_now_dice` moves to Demo-Projects, native builds resolve the host's SDL2 paths instead of committing per-OS flags, and `native_test` builds and instruments coverage on macOS.
