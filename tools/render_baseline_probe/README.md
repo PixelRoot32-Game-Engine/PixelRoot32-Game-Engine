@@ -160,6 +160,25 @@ and it is why `iso` (25% of cells, but spread over most rows) gains less than
 `still`. `scroll` is unchanged by construction - every row is dirty - which is
 the check that the flag is not simply skipping work.
 
+## Scaled probe env (`esp32s3_scaled`)
+
+`[env:esp32s3_scaled]` extends `[env:esp32s3]` but sets `LOGICAL_WIDTH` and
+`LOGICAL_HEIGHT` to 100, so the driver renders a 100×100 logical framebuffer and
+scales it onto the unchanged 128×128 ST7735. Because 128/100 is not an integer,
+this takes the fractional nearest-neighbour path (the `yLUT` branch, a 1.28×
+factor) rather than the 1:1 or integer 2× fast paths the full-resolution envs
+use. Its purpose is to exercise that fractional scaling together with a partial
+present.
+
+With P1 off, `bbytes` is the whole window: 128×128×2 = 32 768 B. With P1 on,
+`bbytes` is only the banded rows the dirty grid maps onto physical rows, so it
+drops below 32 768 in `still` and `iso` and stays at 32 768 in `scroll`. A band
+is mapped through `yLUT` to whole physical rows, so the byte count is always a
+multiple of 128×2 = 256 B; the band counts are the rows the map covered, not a
+fraction. The CSV cannot show image correctness, so watch the panel for shear or
+a missing physical row at a band edge - that is what the fractional map can get
+wrong.
+
 ## How the telemetry is wired
 
 The probe reads `pixelroot32::core::telemetry` (`include/core/RenderTelemetry.h`),
