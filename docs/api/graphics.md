@@ -169,9 +169,13 @@ The Dirty Region System provides selective framebuffer clearing to reduce unnece
 
 - **Debug overlay** (`setDebugDirtyCellOverlay`): Visualizes dirty cells on screen for debugging. Requires `PIXELROOT32_DEBUG_MODE=1`.
 
-- **Compile flag**: `PIXELROOT32_ENABLE_DIRTY_REGIONS` (default: disabled). RAM cost: `2 × ceil(cols × rows / 8)` bytes — 60 bytes for 120×120, 226 bytes for 240×240.
+- **Compile flag**: `PIXELROOT32_ENABLE_DIRTY_REGIONS` (default: disabled). RAM cost: both buffers together, with each cell row padded to a whole byte — 60 bytes for 120×120, 240 for 240×240, 300 for 320×240.
 
 > **Tip:** Use `LayerType::Static` for backgrounds that don't change—avoids unnecessary dirty cell marking.
+
+### Partial Present
+
+`PIXELROOT32_ENABLE_PARTIAL_PRESENT` (default `0`) sends only the rows the frame touched. `Renderer::presentPartial()` builds at most 8 row bands (`PresentBands::kMaxBands`) from the union of the current frame's marks and the previous frame's, then the driver opens one address window per band. It falls back to a full frame when the bands cover `kFullFrameThreshold` (0.75) or more of the frame height, when the grid is fully dirty, or when nothing was marked, and it is refused on any frame that drew a `LayerType::Static` tilemap layer. It requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1` (otherwise it is a silent no-op), needs a row-addressable driver (`TFT_eSPI_Drawer`), and adds no RAM.
 
 ### Tile Attribute System
 

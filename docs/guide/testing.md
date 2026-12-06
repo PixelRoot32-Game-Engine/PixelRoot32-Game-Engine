@@ -128,6 +128,12 @@ also run on the board by `tools/persist_nvs_smoke` over NVS and by
   networking assertions run; `native_test` proves the flag-off contract.
 - **Persistence env:** `native_test_persistence` extends `native_test` with
   `PIXELROOT32_ENABLE_PERSISTENCE=1`, the same way; CI runs it as its own step.
+- **Partial present env:** `native_test_partial_present` extends `native_test` with
+  `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and runs only `test_present_bands_static`:
+  the frames that must refuse the bands (a redrawn `LayerType::Static` tilemap
+  layer, a rebuilt static-layer cache) plus a positive control, a dynamic-only
+  frame that must band and still match the framebuffer. `native_test` proves the
+  flag-off contract, where `presentPartial()` is a no-op.
 - **SD storage:** `PIXELROOT32_ENABLE_SD_STORAGE` has no host env. It needs the
   ESP32 target and the Arduino `SD` library, so its assertions run only on a
   board with a FAT32 card, through `tools/persist_sd_smoke` (`pio test -e

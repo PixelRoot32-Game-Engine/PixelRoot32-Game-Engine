@@ -101,6 +101,8 @@ Some modules are optional and can be disabled to save memory:
 | Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
 | Static tilemap FB cache (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled (`PlatformDefaults.h`) |
 | Dirty Regions | `PIXELROOT32_ENABLE_DIRTY_REGIONS` | Disabled |
+| Partial Present | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Disabled |
+| Render Telemetry | `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Disabled |
 | Debug Overlay | `PIXELROOT32_ENABLE_DEBUG_OVERLAY` | Disabled |
 
 ---

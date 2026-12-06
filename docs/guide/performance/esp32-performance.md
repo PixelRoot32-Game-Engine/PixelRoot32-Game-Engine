@@ -40,7 +40,7 @@
 Reduces framebuffer clearing overhead by tracking which 8×8 pixel cells were actually drawn to in the previous frame, utilizing a **double dirty grid** pipeline.
 
 - **Benefit**: Replaces full-screen `memset` with targeted **selective row-run 8bpp clearing**. It skips untouched rows entirely and uses `__builtin_popcount` optimizations to quickly identify blocks of dirty cells.
-- **RAM cost**: 64–226 bytes (depends on resolution and cell size).
+- **RAM cost**: 60 bytes at 120×120, 240 at 240×240 and 300 at 320×240 — both buffers, with each cell row padded to a whole byte.
 - **When it pays off**: Games with mostly static backgrounds and small moving sprites.
 - **Profiling flag**: `PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING=1`
 - **Metric**: `dirty_ratio` — fraction of cells marked dirty. Good values are <0.5; >0.8 suggests full clear is cheaper.
@@ -112,6 +112,12 @@ The SPI panels in use do not run reliably above **40 MHz**, so a full-frame push
 | 240×320 | RGB444 | 115,200 | 23.04 ms | 43.4 FPS |
 
 > **Tip:** Lowering `LOGICAL_WIDTH`/`LOGICAL_HEIGHT` buys CPU time but **not** bus time — the scaler upscales to physical during scan-out, so the same number of bytes still goes out. Only `PHYSICAL_DISPLAY_WIDTH`/`HEIGHT` (letterboxing) or a narrower wire format shrink the transfer.
+
+### Partial Present
+
+`PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` is the lever that breaks the full-frame ceiling: it sends only the rows the frame touched instead of the whole window. Measured at 240 MHz on the classic board with `tools/render_baseline_probe`, enabling it moved `still` from 35.5 to 64.2 fps (115,200 to 53,760 bytes, dirty 0.21), `scroll` from 29.9 to 31.2 (bytes unchanged at 115,200, dirty 1.0) and `iso` from 31.1 to 42.1 (65,280 bytes, dirty 0.25); on the ESP32-S3 at 128×128 RGB565 the same probe went from 144.7 to 565.5 fps in `still` (32,768 to 7,405 bytes) and 116.3 to 178.0 in `iso` (20,480 bytes). At full coverage the feature is inert — the null test measured a median FPS delta of 0.000% and a present-time delta of -0.196% — so it costs nothing when it cannot help. It requires dirty regions, needs a row-addressable driver, and adds no RAM; see [Driver Layer](../../architecture/layer-drivers.md#tft_espi-driver).
+
+The byte savings do not follow the clock, but the payoff does. On the same classic board underclocked to 80 MHz, enabling partial present still cuts `still` from 115,200 to 53,760 bytes, yet fps only moves from 33.0 to 37.2 (+12.9%) and `iso` from 19.1 to 21.1 (+10.5%): once the 12-bit scaling cost is gone the present waits on DMA, and in `iso` the CPU draw dominates the frame. On a weaker CPU, partial present is necessary but not sufficient.
 
 ### Deferred DMA Wait
 
@@ -290,6 +296,5 @@ See [DisplayConfig / Engine](../../api/core.md#engine) and the architecture deep
 | [Platform Compatibility](../platform-compatibility.md) | Hardware matrix and feature support |
 | [Architecture Index](../../architecture/architecture-index.md) | Layer architecture and subsystem navigation |
 | [Rendering Guide](../rendering.md) | Core rendering pipeline |
-| [Configuration Reference](../../api/config.md) | Every build flag, including the TFT_eSPI display flags |
+| [Configuration Reference](../../api/config.md) | Build flags and their defaults, including the TFT_eSPI display flags |
 | [Driver Layer](../../architecture/layer-drivers.md) | TFT_eSPI driver internals and the shared SPI bus contract |
-| [ESP32 Performance Audit](../../performance-audit-esp32.md) | Full source audit with the bandwidth analysis behind these numbers |
