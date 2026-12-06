@@ -46,7 +46,7 @@ Specialized subclasses may be affected by compilation flags:
 Represents a game level or screen containing entities. A Scene manages a collection of Entities, an optional **PhysicsScheduler**, and a **CollisionSystem**. It is responsible for updating and drawing all entities it contains.
 
 **Overriding Scene Limits:**
-The engine defines default limits in `platforms/EngineConfig.h`: `MAX_LAYERS` (default 3) and `MAX_ENTITIES` (default 32). In your project (e.g. `platformio.ini`), add defines to `build_flags` to override:
+The engine defines default limits in `platforms/EngineConfig.h`: `MAX_LAYERS` (default 4) and `MAX_ENTITIES` (default 64). In your project (e.g. `platformio.ini`), add defines to `build_flags` to override:
 ```ini
 build_flags =
     -DMAX_LAYERS=5

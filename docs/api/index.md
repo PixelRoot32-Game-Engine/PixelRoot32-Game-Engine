@@ -98,7 +98,7 @@ Some modules are optional and can be disabled to save memory:
 | Save slots on microSD (ESP32) | `PIXELROOT32_ENABLE_SD_STORAGE` | Disabled |
 | 2bpp Sprites | `PIXELROOT32_ENABLE_2BPP_SPRITES` | Disabled |
 | 4bpp Sprites | `PIXELROOT32_ENABLE_4BPP_SPRITES` | Disabled |
-| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
+| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Disabled |
 | Static tilemap FB cache (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled (`PlatformDefaults.h`) |
 | Dirty Regions | `PIXELROOT32_ENABLE_DIRTY_REGIONS` | Disabled |
 | Partial Present | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Disabled |

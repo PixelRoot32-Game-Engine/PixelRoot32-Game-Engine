@@ -50,8 +50,8 @@ Understanding the engine's memory limits is crucial for developing stable games 
 
 | Limit | Default Value | Configurable | Description |
 |-------|--------------|--------------|-------------|
-| **Max Entities** | 32 | ✅ via `MAX_ENTITIES` | Maximum entities per scene |
-| **Max Layers** | 3 | ✅ via `MAX_LAYERS` | Maximum render layers (0=Bg, 1=Game, 2=UI) |
+| **Max Entities** | 64 | ✅ via `MAX_ENTITIES` | Maximum entities per scene |
+| **Max Layers** | 4 | ✅ via `MAX_LAYERS` | Maximum render layers (0=Bg, 1=Game, 2=UI) |
 | **Max Physics Pairs** | 128 | ✅ via `PHYSICS_MAX_PAIRS` | Maximum collision pairs considered in broadphase |
 | **Max Physics Contacts** | 128 | ✅ via `PHYSICS_MAX_CONTACTS` | Fixed contact pool size; no heap per frame. Excess contacts are dropped. |
 | **Spatial Grid Cell Size** | 32px | ✅ via `SPATIAL_GRID_CELL_SIZE` | Size of uniform grid cells |

@@ -55,6 +55,8 @@ Layouts are specialized `UIElement`s that automatically position and size their 
 
 The touch UI system builds on top of the standard UI system but introduces complex state machines for handling direct screen interactions (Press, Drag, Release, Click).
 
+> **Logging in callbacks:** the examples below log through `pixelroot32::core::logging::log`, so they must include `core/Log.h` (and define `PIXELROOT32_DEBUG_MODE` to see output).
+
 - **`UITouchWidget`**: The base interface for any UI component that wants to receive raw touch events.
 - **`UITouchElement`**: Extends `UIElement` and implements `UITouchWidget`, bridging the visual hierarchy with the touch event system.
 - **`UIHitTest`**: A utility class used by the `UIManager` to perform deep hit-testing across the UI tree, respecting `clipToBounds` flags.
@@ -69,7 +71,7 @@ auto touchBtn = std::make_shared<pixelroot32::graphics::ui::UITouchButton>();
 touchBtn->setBounds(10, 10, 100, 30);
 touchBtn->setText("Tap Me!");
 touchBtn->setOnClick([](UITouchButton* btn) {
-    PR32_LOG_INFO("Button Tapped!");
+    pixelroot32::core::logging::log(pixelroot32::core::logging::LogLevel::Info, "Button Tapped!");
 });
 ```
 
@@ -84,7 +86,7 @@ slider->setBounds(10, 50, 150, 20);
 slider->setRange(0.0f, 100.0f);
 slider->setValue(50.0f);
 slider->setOnValueChanged([](UITouchSlider* s, float val) {
-    PR32_LOG_INFO("Volume: %f", val);
+    pixelroot32::core::logging::log(pixelroot32::core::logging::LogLevel::Info, "Volume: %f", val);
 });
 ```
 
@@ -98,7 +100,7 @@ auto checkbox = std::make_shared<pixelroot32::graphics::ui::UITouchCheckbox>();
 checkbox->setBounds(10, 90, 20, 20);
 checkbox->setChecked(true);
 checkbox->setOnToggled([](UITouchCheckbox* cb, bool state) {
-    PR32_LOG_INFO("Music: %s", state ? "ON" : "OFF");
+    pixelroot32::core::logging::log(pixelroot32::core::logging::LogLevel::Info, "Music: %s", state ? "ON" : "OFF");
 });
 ```
 

@@ -653,6 +653,39 @@ void test_dirty_grid_restore_no_marked_cells_leaves_framebuffer(void) {
     }
 }
 
+// =============================================================================
+// Total allocation: prev + curr, each buffer row-padded to whole bytes. These
+// are the figures the docs quote, so a geometry/allocation change must show up
+// here instead of silently invalidating the published budget.
+// =============================================================================
+
+void test_dirty_grid_total_bytes_documented_geometries(void) {
+    DirtyGrid g120;
+    TEST_ASSERT_TRUE(g120.init(120, 120));
+    // 15x15 cells, ceil(15/8)=2 B per row, two buffers: 2*15*2 = 60 B.
+    TEST_ASSERT_EQUAL_size_t(60u, g120.getTotalBytes());
+
+    DirtyGrid g240;
+    TEST_ASSERT_TRUE(g240.init(240, 240));
+    // 30x30 cells, ceil(30/8)=4 B per row, two buffers: 4*30*2 = 240 B.
+    TEST_ASSERT_EQUAL_size_t(240u, g240.getTotalBytes());
+
+    DirtyGrid g320;
+    TEST_ASSERT_TRUE(g320.init(320, 240));
+    // 40x30 cells, ceil(40/8)=5 B per row, two buffers: 5*30*2 = 300 B.
+    TEST_ASSERT_EQUAL_size_t(300u, g320.getTotalBytes());
+}
+
+void test_dirty_grid_total_bytes_partial_edge_rounds_up(void) {
+    DirtyGrid g;
+    TEST_ASSERT_TRUE(g.init(121, 121));
+    // ceil(121/8)=16 cells per axis: 2 B * 16 rows * 2 buffers = 64 B. A floored
+    // 15x15 grid would report 60 B, so this pins the ceil-to-cell padding.
+    TEST_ASSERT_EQUAL_UINT8(16, g.getCols());
+    TEST_ASSERT_EQUAL_UINT8(16, g.getRows());
+    TEST_ASSERT_EQUAL_size_t(64u, g.getTotalBytes());
+}
+
 int main() {
     UNITY_BEGIN();
 
@@ -698,6 +731,10 @@ int main() {
     RUN_TEST(test_dirty_grid_partial_edge_clear_writes_in_bounds);
     RUN_TEST(test_dirty_grid_partial_edge_restore_writes_in_bounds);
     RUN_TEST(test_dirty_grid_partial_edge_mark_bounds);
+
+    // Total allocation (prev + curr) matches the documented RAM figures
+    RUN_TEST(test_dirty_grid_total_bytes_documented_geometries);
+    RUN_TEST(test_dirty_grid_total_bytes_partial_edge_rounds_up);
 
     return UNITY_END();
 }
