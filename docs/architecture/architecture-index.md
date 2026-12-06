@@ -90,7 +90,7 @@ graph TD
 | Touch Input | `PIXELROOT32_ENABLE_TOUCH` | Disabled |
 | Networking (ESP-NOW) | `PIXELROOT32_ENABLE_NETWORKING` | Disabled |
 | Persistence (save data) | `PIXELROOT32_ENABLE_PERSISTENCE` | Disabled |
-| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
+| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Disabled |
 | Static tilemap FB snapshot (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled (`PlatformDefaults.h`) |
 | Partial present (row bands) | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Disabled |
 | Render telemetry | `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Disabled |
