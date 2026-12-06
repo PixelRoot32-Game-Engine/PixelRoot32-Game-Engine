@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+# Unreleased
+
+A minor release: the 2D render baseline. Per-frame render telemetry, optional
+row-band partial present on top of the dirty grid, a scene-change full redraw
+that keeps `StaticLayerSnapshot` correct under partial present, and a logger
+that never blocks the frame loop.
+
+### Added
+
+* **Render telemetry (`PIXELROOT32_ENABLE_RENDER_TELEMETRY`, default `0`)**: `core::telemetry` collects one record per frame (update, draw, clear, present, the driver's bus stages and the dirty coverage) and hands it to an application sink, so a harness can print one aligned row per second. Off by default and removed by `--gc-sections`; on, it reuses the profiler's microsecond marks instead of reading the clock twice. `tools/render_baseline_probe` is the reference harness (three scenes, per-board envs, CSV rows).
+
+* **Partial present by row bands (`PIXELROOT32_ENABLE_PARTIAL_PRESENT`, default `0`)**: on top of `PIXELROOT32_ENABLE_DIRTY_REGIONS`, `Renderer::presentPartial()` sends only the rows the frame touched instead of the whole window, which is the dominant cost on the SPI panels this engine targets. `graphics/PresentBands` folds the dirty grid into at most eight row spans and falls back to a full present past 75% coverage or on any frame that draws a `LayerType::Static` layer. The 1:1, 2x and fractional `yLUT` mappings are covered, and `examples/camera` ships off/on envs for the classic ILI9341 and the S3 ST7735 test boards.
+
+* **`DirtyGrid::getTotalBytes()`**: the total allocated bytes (prev + curr), pinned by tests at 60 B for 120x120, 240 B for 240x240 and 300 B for 320x240.
+
+### Fixed
+
+* **A scene change forces a full redraw**: a warm `StaticLayerSnapshot` restored on the first frame of a scene used to be presented by bands while the previous scene's dirty marks drove the selective restore, leaving the re-entered scene's static layer off the panel. `SceneManager` now exposes a monotonic scene generation and `Engine::draw()` forces `Renderer::forceFullRedraw()` when it changes; steady-state frames keep their bands. Eight pixel tests pin scene re-entry, post-switch banding, `popScene` and the no-snapshot switch.
+
+* **The dirty grid covers a partial edge cell**: `DirtyGrid::init` rounds the cell count up, so a logical width that is not a multiple of eight no longer leaves the right/bottom strip out of the selective clear and the partial present.
+
+* **The logger never blocks the frame loop**: on USB CDC `platformPrint` writes bounded chunks while `Serial.availableForWrite()` allows and drops the rest, while UART keeps whole lines. A host that stops reading no longer freezes the render loop.
+
+### Documentation
+
+* Partial present, render telemetry, the static-layer caches, the scene-change contract and the logger transport split are documented in the API, architecture and rendering guides; the stale logging macro, `MAX_LAYERS`/`MAX_ENTITIES` defaults and `TILE_ANIMATIONS` default were corrected.
+
 # 1.16.0
 
 A minor release: an opt-in microSD backend for the persistence module, plus build tooling: native builds resolve the host's SDL2 instead of committing per-OS flags, and the `native_test` environment builds and instruments coverage on macOS.
