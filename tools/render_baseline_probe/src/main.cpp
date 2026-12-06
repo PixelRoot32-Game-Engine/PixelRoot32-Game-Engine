@@ -501,6 +501,11 @@ void BenchScene::update(unsigned long deltaTime) {
         // frame is simpler (and correct) than reasoning about what changed.
 #if PROBE_STATIC_SNAPSHOT
         gIsoSnapshot.invalidate();
+        // P4 stops re-marking the room every frame, so the selective clear at
+        // the next beginFrame would only cover the ball's cells and leave the
+        // room on screen under the next scene. A scene change invalidates the
+        // snapshot, so start the new scene from a fully cleared buffer.
+        gEngine.getRenderer().forceFullRedraw();
 #endif
         gModeStartMs = now;
         gSceneFrames = 0;
