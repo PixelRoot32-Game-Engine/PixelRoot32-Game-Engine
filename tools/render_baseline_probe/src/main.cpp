@@ -500,11 +500,11 @@ void BenchScene::update(unsigned long deltaTime) {
         // The room is rebuilt per entry, so a fresh capture on the next iso
         // frame is simpler (and correct) than reasoning about what changed.
 #if PROBE_STATIC_SNAPSHOT
+        // Redraw and re-capture the room on every entry. A wholesale snapshot
+        // restore paints the framebuffer without marking the dirty rows, and
+        // partial present would never send those rows; redrawing the room marks
+        // them. The cold path captures right after the redraw, before the ball.
         gIsoSnapshot.invalidate();
-        // P4 stops re-marking the room every frame, so the selective clear at
-        // the next beginFrame would only cover the ball's cells and leave the
-        // room on screen under the next scene. A scene change invalidates the
-        // snapshot, so start the new scene from a fully cleared buffer.
         gEngine.getRenderer().forceFullRedraw();
 #endif
         gModeStartMs = now;
@@ -632,8 +632,15 @@ void BenchScene::drawIsoRoom(gfx::Renderer& renderer) {
 /// The one moving actor, drawn on top of the restored room.
 void BenchScene::drawIsoBall(gfx::Renderer& renderer) {
     const IsoGeometry geo = isoGeometry(renderer);
-    const int ballCell = triangle(static_cast<int>(tick_), 2 * (geo.cells - 1),
-                                  geo.cells - 1);
+    // Time-based, not frame-based: at 600+ fps a one-cell-per-frame triangle
+    // crossed the room ~45 times a second and both the eye and a camera read
+    // the integrated positions as a trail. A 1.5 s round trip is smooth at any
+    // frame rate, so the panel check shows the restore, not the strobe.
+    const int span = 2 * (geo.cells - 1);
+    constexpr uint32_t kPeriodMs = 1500u;
+    const uint32_t phaseMs = millis() % kPeriodMs;
+    const int phase = static_cast<int>((static_cast<uint64_t>(phaseMs) * static_cast<uint64_t>(span)) / kPeriodMs);
+    const int ballCell = (phase <= (geo.cells - 1)) ? phase : span - phase;
     const int ballCenterX = geo.originX + (ballCell - 2) * kIsoStepPx;
     const int ballCenterY = geo.originY + (ballCell + 2) * (kIsoStepPx / 2);
     renderer.drawSprite(gBall, ballCenterX - kIsoStepPx, ballCenterY - 10, false);
@@ -650,6 +657,10 @@ void BenchScene::drawIso(gfx::Renderer& renderer) {
 
 #if PROBE_STATIC_SNAPSHOT
     if (!gIsoSnapshot.restore(renderer)) {
+        // Capture from a known-clean buffer: whatever was on screen before the
+        // cold frame (a ball from a previous entry, another scene) must not be
+        // baked into the snapshot.
+        renderer.getDrawSurface().clearBuffer();
         drawIsoRoom(renderer);
         gIsoSnapshot.capture(renderer);
     }
@@ -663,13 +674,10 @@ void BenchScene::drawIso(gfx::Renderer& renderer) {
 /// Only advise clear suppression in iso: the snapshot restores the iso room, but
 /// on any other scene it holds a stale room and must not skip the clear.
 void BenchScene::adviseFramebufferBeforeBeginFrame(gfx::Renderer& renderer) {
-#if PROBE_STATIC_SNAPSHOT
-    if (gMode == BenchMode::Iso) {
-        gIsoSnapshot.adviseFramebufferBeforeBeginFrame(renderer);
-    }
-#else
+    // Deliberately not forwarded: suppressing the clear saved ~50 us per frame
+    // but relied on the advice frame and the restore frame agreeing. The
+    // selective clear already blanks exactly the cells restore() repaints.
     (void)renderer;
-#endif
 }
 
 // ---------------------------------------------------------------------------
