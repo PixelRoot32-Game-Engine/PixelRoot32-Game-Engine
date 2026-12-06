@@ -45,15 +45,16 @@ namespace pixelroot32::core::logging
     void platformPrint(const char* text)
     {
     #ifdef ESP32
+        if (text == nullptr) {
+            return;
+        }
+        #if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
         // On a native-USB board Serial is USBCDC, whose write() spins until the
         // host drains the CDC FIFO while holding its TX lock. If the monitor is
         // closed or stalled that freezes the frame loop, so never hand write()
         // more than availableForWrite() just reported: write in bounded chunks
         // and drop whatever the host is not ready for. A lost log line is fine;
         // a stalled engine is not.
-        if (text == nullptr) {
-            return;
-        }
         size_t remaining = std::strlen(text);
         const uint8_t* cursor = reinterpret_cast<const uint8_t*>(text);
         while (remaining > 0) {
@@ -71,6 +72,13 @@ namespace pixelroot32::core::logging
             cursor += written;
             remaining -= written;
         }
+        #else
+        // On a UART (HardwareSerial) the TX ring is small but drains in a few
+        // milliseconds even with no reader, so print() blocking is bounded and
+        // keeps a multi-call log line whole. The unbounded spin that would cut
+        // the tail off is specific to USBCDC, handled above.
+        Serial.print(text);
+        #endif
     #else
         printf("%s", text);
         fflush(stdout); // ensure immediate output on native builds
