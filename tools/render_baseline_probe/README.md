@@ -179,6 +179,47 @@ fraction. The CSV cannot show image correctness, so watch the panel for shear or
 a missing physical row at a band edge - that is what the fractional map can get
 wrong.
 
+## Static-layer snapshot (P4) in `iso`
+
+`[env:esp32s3_p4]` and `[env:esp32dev_p4]` build the same probe with
+`-D PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT=1 -D PROBE_STATIC_SNAPSHOT=1`. With
+the flag on, `iso` stops rebuilding its 225-cell room every frame:
+
+- **Cold frame** (scene entry, or after any mode change): `restore()` reports
+  cold, so the room is drawn as before, *then captured* into a full logical
+  framebuffer, and only then is the ball drawn. Because the capture happens
+  between the room and the ball, the ball is never part of the snapshot.
+- **Warm frames**: `restore()` repaints the room from the snapshot - with dirty
+  regions on, only the cells last frame's ball dirtied - and the ball is drawn
+  on top. The room's draw cost (`dwork`) collapses to a memcpy of the touched
+  cells.
+
+`Scene::adviseFramebufferBeforeBeginFrame()` forwards to the snapshot **only in
+`iso`**, so `beginFrame()` may skip its clear on frames the restore covers; on
+`still`/`scroll` this stays silent so a stale room is never restored over them.
+The snapshot is invalidated on every mode change, so each `iso` entry starts
+from a fresh cold capture.
+
+What this should look like on the panel: the room is **identical** to the
+non-P4 `iso` (same diamond, same cells), the **ball keeps moving**, and there is
+**no trail** - a trail would mean the restore is not repainting the cells the
+ball left. Read the `iso` rows with the flag on and off for the same board: P4
+can only remove up to `dwork` (minus the restore copy), and `bbytes`/`pres` only
+change if the removed CPU work was what held the frame rate back.
+
+The two CPU-throttled envs (`esp32dev_80`, `esp32dev_p4_80`) pin the core to
+80 MHz via `-D PROBE_CPU_MHZ=80`, to expose the CPU-bound side of the same
+scene - the slower the CPU, the larger the `dwork` P4 has to remove.
+
+| Env | Board | Panel | CPU | P4 |
+|-----|-------|-------|-----|----|
+| `esp32s3` | ESP32-S3 | ST7735 128×128 | 240 MHz | off |
+| `esp32s3_p4` | ESP32-S3 | ST7735 128×128 | 240 MHz | **on** |
+| `esp32dev_80` | ESP32 | ILI9341 320×240 | 80 MHz | off |
+| `esp32dev_p4_80` | ESP32 | ILI9341 320×240 | 80 MHz | **on** |
+| `esp32dev` | ESP32 | ILI9341 320×240 | 240 MHz | off |
+| `esp32dev_p4` | ESP32 | ILI9341 320×240 | 240 MHz | **on** |
+
 ## How the telemetry is wired
 
 The probe reads `pixelroot32::core::telemetry` (`include/core/RenderTelemetry.h`),
