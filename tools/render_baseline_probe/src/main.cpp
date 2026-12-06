@@ -632,17 +632,20 @@ void BenchScene::drawIsoRoom(gfx::Renderer& renderer) {
 /// The one moving actor, drawn on top of the restored room.
 void BenchScene::drawIsoBall(gfx::Renderer& renderer) {
     const IsoGeometry geo = isoGeometry(renderer);
-    // Time-based, not frame-based: at 600+ fps a one-cell-per-frame triangle
-    // crossed the room ~45 times a second and both the eye and a camera read
-    // the integrated positions as a trail. A 1.5 s round trip is smooth at any
-    // frame rate, so the panel check shows the restore, not the strobe.
-    const int span = 2 * (geo.cells - 1);
-    constexpr uint32_t kPeriodMs = 1500u;
-    const uint32_t phaseMs = millis() % kPeriodMs;
-    const int phase = static_cast<int>((static_cast<uint64_t>(phaseMs) * static_cast<uint64_t>(span)) / kPeriodMs);
-    const int ballCell = (phase <= (geo.cells - 1)) ? phase : span - phase;
-    const int ballCenterX = geo.originX + (ballCell - 2) * kIsoStepPx;
-    const int ballCenterY = geo.originY + (ballCell + 2) * (kIsoStepPx / 2);
+    // Time-based and sub-cell: at 600+ fps a frame-based triangle read as a
+    // strobe, and a cell-granular one (one 8 px step every ~100 ms) read as a
+    // stutter. A 0.8 s round trip interpolated in 1/16-cell steps is smooth at
+    // any frame rate.
+    constexpr uint32_t kPeriodMs = 800u;
+    constexpr int kSub = 16;
+    const uint32_t phase = millis() % kPeriodMs;
+    const uint32_t half = kPeriodMs / 2u;
+    const uint32_t tri = (phase < half)
+        ? static_cast<uint32_t>(static_cast<uint64_t>(phase) * kSub / half)
+        : static_cast<uint32_t>(static_cast<uint64_t>(kPeriodMs - phase) * kSub / half);
+    const int64_t q = static_cast<int64_t>(tri) * (geo.cells - 1); // 0 .. (cells-1)*kSub
+    const int ballCenterX = geo.originX + static_cast<int>(((q - 2 * kSub) * kIsoStepPx) / kSub);
+    const int ballCenterY = geo.originY + static_cast<int>(((q + 2 * kSub) * (kIsoStepPx / 2)) / kSub);
     renderer.drawSprite(gBall, ballCenterX - kIsoStepPx, ballCenterY - 10, false);
 }
 
