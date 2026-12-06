@@ -462,6 +462,20 @@ namespace pixelroot32::core {
     }
 
     void Engine::draw() {
+        // A scene switch (or any scene-stack change) makes this frame a
+        // non-continuation of the previous one: the previous frame's dirty marks
+        // belong to a different scene. A selective clear would blank only those
+        // cells, a warm StaticLayerSnapshot would repaint only those cells, and
+        // presentPartial() would send only those rows — leaving the new scene's
+        // static layer off the panel. Force a full redraw so beginFrame() takes
+        // its full-clear path: the snapshot restore copies the whole buffer and
+        // the present sends the whole frame. Steady frames leave the generation
+        // unchanged and keep their bands.
+        if (sceneManager.getSceneGeneration() != lastDrawnSceneGeneration_) {
+            renderer.forceFullRedraw();
+            lastDrawnSceneGeneration_ = sceneManager.getSceneGeneration();
+        }
+
         sceneManager.adviseFramebufferBeforeBeginFrame(renderer);
         renderer.beginFrame();
         sceneManager.draw(renderer);

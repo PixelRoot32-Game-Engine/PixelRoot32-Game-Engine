@@ -592,6 +592,8 @@ if (!snapshot_.restore(renderer)) {
 
 With dirty regions enabled, `restore()` repaints only the cells the previous frame's movers dirtied; without them, it copies the whole buffer. Both are correct.
 
+That selective restore is only sound while the frame continues the previous one. A scene switch breaks the continuation: the previous frame's dirty marks belong to the previous scene. The engine therefore tracks a scene generation in `SceneManager` and forces a full redraw on the first frame after a scene switch (`setCurrentScene`, `pushScene`, `popScene`), so `beginFrame()` takes its full-clear path, `restore()` copies the whole snapshot and `presentPartial()` sends the whole frame. A warm snapshot on scene re-entry thus reaches the panel without the game redrawing its static layer. Steady-state frames leave the generation unchanged, so a warm snapshot frame that only moves a dynamic actor still presents in bands — do **not** disable `PIXELROOT32_ENABLE_PARTIAL_PRESENT` to work around this; `Engine` already handles it.
+
 Call `invalidate()` whenever the static layers would draw differently — a palette swap, a camera move, a door opening. The snapshot has no idea what it is holding and deliberately does not try to guess.
 
 > **Capture order matters:** whatever is on the framebuffer when `capture()` runs is what every later `restore()` puts back. Capture after the static layers and *before* anything dynamic, or a moving actor is baked into the background. Entities that must be depth-sorted against a mover — scenery the player walks both behind and in front of — belong outside the snapshot, in the per-frame sort.

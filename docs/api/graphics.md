@@ -56,6 +56,8 @@ Every entry point degrades to "unavailable" rather than failing: no buffer, a fa
 
 > **Correctness note:** `beginFrame()` sometimes clears the *entire* framebuffer — when the dirty grid is fully dirty, or when nothing moved on the previous frame. A per-cell restore after that would leave the static layers black outside the dirtied cells, so `Renderer` records whether its clear was selective and the snapshot falls back to a full copy when it was not.
 
+> **Scene-switch note:** a selective restore is only sound when the frame continues the previous frame. A scene switch breaks that — the previous frame's dirty marks belong to a different scene — so `Engine` tracks a scene generation and forces a full redraw on the first frame after `setCurrentScene()`/`pushScene()`/`popScene()`. That makes `beginFrame()` take its full-clear path, the warm snapshot restore copy the whole buffer, and `presentPartial()` send the whole frame. Steady-state frames leave the generation unchanged and keep banding, so a warm snapshot frame that only moves a dynamic actor still presents in bands. This is what lets a game use `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and a `StaticLayerSnapshot` without redrawing its static layer manually on scene entry.
+
 Reference consumer: [`graphics/iso_dungeon`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/iso_dungeon) in PixelRoot32-Demo-Projects.
 
 ## Key Concepts
