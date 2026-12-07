@@ -17,6 +17,7 @@
 #include "DrawSurface.h"
 #include "DisplayConfig.h"
 #include "Color.h"
+#include "PixelCounter.h"
 #include "Font.h"
 #include "TileAnimation.h"
 
@@ -930,6 +931,28 @@ public:
     void endFrame();
 
     /**
+     * @brief Presents the frame, sending only the rows it touched when that is
+     *        provably safe.
+     *
+     * Builds the present bands from the dirty grid and hands them to the
+     * surface, so a frame that touched 4% of the height leaves the other 96% of
+     * the panel bus idle. That is what raises the frame ceiling on the ESP32
+     * boards this engine targets: their SPI transfer, not their CPU, is the wall.
+     *
+     * Requires `PIXELROOT32_ENABLE_PARTIAL_PRESENT`, a surface that can address
+     * row ranges (the default hook presents everything), and a frame whose pixels
+     * outside the bands are still on the panel - which is why it refuses after a
+     * full framebuffer rebuild.
+     *
+     * Engine calls this instead of `DrawSurface::present()` and falls back to the
+     * full present when it returns false.
+     *
+     * @return true when the partial present happened. False means nothing was
+     *         sent and the caller must present the whole frame.
+     */
+    bool presentPartial();
+
+    /**
      * @brief Gets the underlying DrawSurface implementation.
      * @return Reference to the DrawSurface.
      */
@@ -1457,15 +1480,45 @@ private:
      */
     bool selectiveRestoreValidThisFrame_ = false;
 
+    /**
+     * @brief True when a `LayerType::Static` tilemap was drawn this frame.
+     *
+     * A static layer assumes it covers its cells, so it paints them without
+     * marking the dirty grid. When its image changes - the camera moved and the
+     * static-layer cache rebuilt, a tilemap was swapped, a stepped animation of
+     * it advanced - the rows it rewrote appear in neither `curr` nor `prev`, and
+     * a row-banded present would leave the previous image on the panel for every
+     * row the dynamic content did not happen to touch.
+     *
+     * Set by every `drawTileMap()` overload handed Static, cleared by
+     * `beginFrame()`, and consulted by `presentPartial()`. The static-layer
+     * cache's memcpy of an unchanged snapshot does not go through
+     * `drawTileMap()`, so a frame that only restores it still presents in bands.
+     */
+    bool staticLayerDrawnThisFrame_ = false;
+
     // Sprite palette slot context for multi-palette sprites
     static constexpr uint8_t kSpritePaletteSlotContextInactive = 0xFF;
     uint8_t currentSpritePaletteSlot = kSpritePaletteSlotContextInactive;
 
-    void drawSpriteInternal(const Sprite2bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr);
-    void drawSpriteInternal(const Sprite4bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr);
+    void drawSpriteInternal(const Sprite2bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr, PixelSource source = PixelSource::Sprite2bpp);
+    void drawSpriteInternal(const Sprite4bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr, PixelSource source = PixelSource::Sprite4bpp);
+
+    /// 1bpp blit body shared by drawSprite() and the tilemap loops, which need
+    /// the pixels attributed to Tilemap instead of Sprite1bpp.
+    void drawSprite1bpp(const Sprite& sprite, int x, int y, Color color, bool flipX, PixelSource source);
 
     void ensureDirtyGridSized();
     void markDirtyLogicalRect(int x, int y, int w, int h);
+
+    /**
+     * @brief Records the layer type of a tilemap drawn this frame.
+     *
+     * Only `LayerType::Static` matters: it paints its cells without marking
+     * them, so the frame cannot be presented in row bands (see
+     * `staticLayerDrawnThisFrame_`).
+     */
+    void noteLayerDrawn(LayerType layerType);
     void drawDebugDirtyCellOverlay();
     void clearDirtyCellsFramebuffer8();
 

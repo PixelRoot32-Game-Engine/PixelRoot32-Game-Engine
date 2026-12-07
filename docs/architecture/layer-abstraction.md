@@ -145,7 +145,9 @@ int pixelX = MathUtil::roundToInt(cameraX + offset);
 
 ### Unified Logging System
 
-**Files**: `include/core/Log.h`, `src/platforms/PlatformLog.cpp`
+**Files**: `include/core/Log.h`, `include/platforms/PlatformLog.h`, `src/platforms/PlatformLog.cpp`
+
+`include/platforms/PlatformLog.h` is a declaration-only compatibility include over `core/Log.h`; the declarations live in `core/Log.h` and the definitions in `src/platforms/PlatformLog.cpp`.
 
 Cross-platform logging abstraction that eliminates `#ifdef` blocks in user code.
 
@@ -179,8 +181,9 @@ namespace pixelroot32::core::logging {
 // build_flags = -DPIXELROOT32_DEBUG_MODE
 ```
 
-**Platform Output**:
-- ESP32: Routes to `Serial.print()`
+**Platform Output** (`platformPrint()` in `src/platforms/PlatformLog.cpp`):
+- ESP32 USB CDC (native-USB boards, `ARDUINO_USB_CDC_ON_BOOT`): Writes only in chunks bounded by `Serial.availableForWrite()` and drops the remainder when the host is not draining. `USBCDC`/`HWCDC` writes can stall while holding the TX lock, so a closed or stalled serial monitor cannot freeze the frame loop; a lost log line is acceptable.
+- ESP32 UART (all other ESP32 builds): Routes to `Serial.print()`. Blocking is bounded by the TX ring draining even with no reader, and a multi-call log line stays whole.
 - Native: Routes to `printf()` with `fflush(stdout)`
 
 ---

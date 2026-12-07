@@ -94,6 +94,39 @@
 #endif
 
 // -----------------------------------------------------------------------------
+// Per-frame render telemetry (off by default)
+// -----------------------------------------------------------------------------
+// include/core/RenderTelemetry.h collects one record per frame (update, draw,
+// the clear inside draw, present, the driver's bus stages and the dirty
+// coverage) and hands it to a sink the application installs. It exists so a
+// harness can print its own row with every piece aligned to the same frame,
+// which the engine's own one-second averages cannot do: they split their
+// windows on their own millis() boundary and log one stage at a time.
+//
+// Default 0. Every call site is behind this flag, so a build that does not ask
+// for it never references the module, and -ffunction-sections/--gc-sections
+// drops it: no RAM, no flash, no per-frame work. With the flag on, Engine reuses
+// the profiler's four micros() marks instead of taking its own.
+#if !defined(PIXELROOT32_ENABLE_RENDER_TELEMETRY)
+#define PIXELROOT32_ENABLE_RENDER_TELEMETRY 0
+#endif
+
+// -----------------------------------------------------------------------------
+// Pixel counter (debug)
+// -----------------------------------------------------------------------------
+// Counts source pixels decoded and pixels actually written by every blit path
+// (1bpp/2bpp/4bpp sprites and tilemaps). It exists to decide whether clamping
+// the span once per sprite (P6) or skipping interior transparent runs (P7)
+// removes enough work to be worth the change; it is a measurement tool, not a
+// runtime feature.
+//
+// Default 0. With the flag off every hook is an empty inline function and no
+// storage exists, so the blit loops compile byte-for-byte as before.
+#if !defined(PIXELROOT32_ENABLE_PIXEL_COUNTER)
+#define PIXELROOT32_ENABLE_PIXEL_COUNTER 0
+#endif
+
+// -----------------------------------------------------------------------------
 // Scrolling layer snapshot (static background cache that survives a scroll)
 // -----------------------------------------------------------------------------
 // StaticLayerSnapshot caches the framebuffer and has to be invalidated on any
@@ -108,8 +141,8 @@
 //
 // This flag is feature INCLUSION only. Buffer sizes are decided where they are
 // reserved (Scene::init), never here: a build-wide size would tie every scene's
-// DRAM to one number. Games that never allocate one pay nothing either way --
-// with -ffunction-sections/--gc-sections the implementation links out entirely.
+// DRAM to one number. Games that never allocate one pay nothing either way: the
+// implementation is compiled out of the translation unit when the flag is off.
 #if !defined(PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT)
 #define PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT 0
 #endif

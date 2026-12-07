@@ -7,6 +7,7 @@
 #include "core/EngineModules.h"
 #include "platforms/EngineConfig.h"
 #include "core/Log.h"
+#include "core/RenderTelemetry.h"
 #include "audio/ApuCore.h"
 #include "input/InputConfig.h"
 #include "input/TouchManager.h"
@@ -223,8 +224,17 @@ namespace pixelroot32::core {
             static uint32_t totalDrawTime = 0;
             static uint32_t totalPresentTime = 0;
             static uint32_t totalEventsTime = 0;
+
+            if constexpr (pixelroot32::platforms::config::EnableRenderTelemetry) {
+                telemetry::beginFrame();
+            }
+
             uint32_t t0 = 0;
-            if constexpr (pixelroot32::platforms::config::EnableProfiling) {
+            // The profiler and the telemetry record need the same four marks.
+            // Asking for either flag pays for them, and asking for both does
+            // not read the clock twice.
+            if constexpr (pixelroot32::platforms::config::EnableProfiling ||
+                          pixelroot32::platforms::config::EnableRenderTelemetry) {
                 t0 = pixelroot32::platforms::config::profilerMicros();
             }
 
@@ -281,7 +291,8 @@ namespace pixelroot32::core {
             update();
 
             uint32_t t1 = 0;
-            if constexpr (pixelroot32::platforms::config::EnableProfiling) {
+            if constexpr (pixelroot32::platforms::config::EnableProfiling ||
+                          pixelroot32::platforms::config::EnableRenderTelemetry) {
                 t1 = pixelroot32::platforms::config::profilerMicros();
             }
 
@@ -295,7 +306,8 @@ namespace pixelroot32::core {
             drawer->processEvents();
 
             uint32_t t2 = 0;
-            if constexpr (pixelroot32::platforms::config::EnableProfiling) {
+            if constexpr (pixelroot32::platforms::config::EnableProfiling ||
+                          pixelroot32::platforms::config::EnableRenderTelemetry) {
                 t2 = pixelroot32::platforms::config::profilerMicros();
             }
 
@@ -307,12 +319,17 @@ namespace pixelroot32::core {
             uint32_t t3 = t2;
             if (redraw) {
                 draw();
-                if constexpr (pixelroot32::platforms::config::EnableProfiling) {
+                if constexpr (pixelroot32::platforms::config::EnableProfiling ||
+                              pixelroot32::platforms::config::EnableRenderTelemetry) {
                     t3 = pixelroot32::platforms::config::profilerMicros();
                 }
 
-                // Present frame (TFT_eSPI)
-                drawer->present();
+                // Present frame (TFT_eSPI). The renderer answers true when it
+                // sent only the rows the frame touched; otherwise the whole
+                // window has to go.
+                if (!renderer.presentPartial()) {
+                    drawer->present();
+                }
 #ifdef PIXELROOT32_DRAIN_PRESENT
                 // Opt-in: close the transfer immediately instead of leaving its
                 // tail to overlap the next frame's draw work. Costs the overlap,
@@ -326,13 +343,29 @@ namespace pixelroot32::core {
                 drawer->flushPendingTransfers();
             }
 
-            if constexpr (pixelroot32::platforms::config::EnableProfiling) {
+            if constexpr (pixelroot32::platforms::config::EnableProfiling ||
+                          pixelroot32::platforms::config::EnableRenderTelemetry) {
                 const uint32_t t4 = pixelroot32::platforms::config::profilerMicros();
-                totalUpdateTime += (t1 - t0);
-                totalEventsTime += (t2 - t1);
-                totalDrawTime += redraw ? (t3 - t2) : 0u;
-                totalPresentTime += redraw ? (t4 - t3) : 0u;
-                frameCount++;
+                if constexpr (pixelroot32::platforms::config::EnableProfiling) {
+                    totalUpdateTime += (t1 - t0);
+                    totalEventsTime += (t2 - t1);
+                    totalDrawTime += redraw ? (t3 - t2) : 0u;
+                    totalPresentTime += redraw ? (t4 - t3) : 0u;
+                    frameCount++;
+                }
+                if constexpr (pixelroot32::platforms::config::EnableRenderTelemetry) {
+                    telemetry::noteUpdate(t1 - t0);
+                    telemetry::noteEvents(t2 - t1);
+                    // clearUs was filled in by Renderer::beginFrame during
+                    // draw(); passing it back keeps that subset intact.
+                    telemetry::noteDraw(redraw ? (t3 - t2) : 0u,
+                                        telemetry::currentFrame().clearUs);
+                    telemetry::notePresent(redraw ? (t4 - t3) : 0u);
+                    // Emitted even on a skipped frame: the sink needs to see
+                    // that the engine decided not to draw, and renderer/driver
+                    // fields are zero for that iteration.
+                    telemetry::finalizeFrame(redraw);
+                }
             }
 
             yield();
@@ -429,6 +462,20 @@ namespace pixelroot32::core {
     }
 
     void Engine::draw() {
+        // A scene switch (or any scene-stack change) makes this frame a
+        // non-continuation of the previous one: the previous frame's dirty marks
+        // belong to a different scene. A selective clear would blank only those
+        // cells, a warm StaticLayerSnapshot would repaint only those cells, and
+        // presentPartial() would send only those rows — leaving the new scene's
+        // static layer off the panel. Force a full redraw so beginFrame() takes
+        // its full-clear path: the snapshot restore copies the whole buffer and
+        // the present sends the whole frame. Steady frames leave the generation
+        // unchanged and keep their bands.
+        if (sceneManager.getSceneGeneration() != lastDrawnSceneGeneration_) {
+            renderer.forceFullRedraw();
+            lastDrawnSceneGeneration_ = sceneManager.getSceneGeneration();
+        }
+
         sceneManager.adviseFramebufferBeforeBeginFrame(renderer);
         renderer.beginFrame();
         sceneManager.draw(renderer);

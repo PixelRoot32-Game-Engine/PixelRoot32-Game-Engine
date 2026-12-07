@@ -1,6 +1,7 @@
 #include "drivers/esp32/TFT_eSPI_Drawer.h"
 #include "platforms/EngineConfig.h"
 #include "core/Log.h"
+#include "core/RenderTelemetry.h"
 
 #if defined(PIXELROOT32_USE_TFT_ESPI_DRIVER)
 
@@ -24,7 +25,16 @@ namespace logging = pixelroot32::core::logging;
 using logging::log;
 using logging::LogLevel;
 
-#ifdef PIXELROOT32_ENABLE_PROFILING
+// The profiler and the telemetry record share these marks: both want the same
+// per-block stages, and asking for both must not read the clock twice. A build
+// with neither flag pays the no-op branch below and nothing else.
+#if defined(PIXELROOT32_ENABLE_PROFILING) || PIXELROOT32_ENABLE_RENDER_TELEMETRY
+#define PR32_SEND_BUF_TIMING 1
+#else
+#define PR32_SEND_BUF_TIMING 0
+#endif
+
+#if PR32_SEND_BUF_TIMING
 // Per-frame block timings inside sendBufferScaled (8bpp→RGB565 + DMA). Scoped vars live in sendBufferScaled().
 #define PR32_SEND_BUF_PROFILE_VARS()                                   \
     uint32_t pr32_sendbuf_mark = micros();                             \
@@ -484,8 +494,102 @@ void pr32::drivers::esp32::TFT_eSPI_Drawer::freeScalingBuffers() {
 #endif
 }
 
+namespace {
+// The present path speaks in framebuffer rows; the band types live with the
+// renderer that builds them.
+using pixelroot32::graphics::PresentBands;
+using pixelroot32::graphics::RowSpan;
+}  // namespace
+
 void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
-#ifdef PIXELROOT32_ENABLE_PROFILING
+    // The full-frame present is a partial present that happens to cover every
+    // row: one pipeline, one set of scaling paths, one DMA contract.
+    const RowSpan full = {0, static_cast<uint16_t>(logicalHeight)};
+    presentBands(&full, 1);
+}
+
+int pr32::drivers::esp32::TFT_eSPI_Drawer::mapLogicalBandsToPhysical(
+    const RowSpan* spans, int count, RowSpan* out, int maxOut) const {
+    if (spans == nullptr || count <= 0 || out == nullptr || maxOut <= 0) {
+        return 0;
+    }
+
+    const bool scaled = needsScaling();
+    const bool is2x = (physicalWidth == logicalWidth * 2 && physicalHeight == logicalHeight * 2);
+    int n = 0;
+
+    for (int i = 0; i < count; ++i) {
+        int y0 = spans[i].y0;
+        int y1 = spans[i].y1;
+        if (y1 <= y0) {
+            continue;
+        }
+        if (y1 > logicalHeight) {
+            y1 = logicalHeight;
+        }
+
+        int p0 = 0;
+        int p1 = 0;
+        if (!scaled) {
+            p0 = y0;
+            p1 = y1;
+        } else if (is2x) {
+            p0 = y0 * 2;
+            p1 = y1 * 2;
+        } else if (yLUT != nullptr) {
+            // yLUT is monotonic (physical row -> logical row), so the physical
+            // rows that read from [y0, y1) are always a contiguous run.
+            p0 = -1;
+            p1 = -1;
+            for (int py = 0; py < physicalHeight; ++py) {
+                const int sy = yLUT[py];
+                if (sy >= y0 && sy < y1) {
+                    if (p0 < 0) {
+                        p0 = py;
+                    }
+                    p1 = py + 1;
+                }
+            }
+            if (p0 < 0) {
+                // A logical run thinner than one physical row: give it the row
+                // its source sits in, so no changed pixel is left unsent.
+                p0 = (y0 * physicalHeight) / logicalHeight;
+                p1 = p0 + 1;
+            }
+        } else {
+            continue;
+        }
+
+        if (p0 < 0) {
+            p0 = 0;
+        }
+        if (p0 >= physicalHeight) {
+            p0 = physicalHeight - 1;
+        }
+        if (p1 > physicalHeight) {
+            p1 = physicalHeight;
+        }
+        if (p1 <= p0) {
+            p1 = p0 + 1;
+        }
+
+        // Adjacent logical bands (and the rows they map onto) become one window.
+        if (n > 0 && p0 <= out[n - 1].y1) {
+            if (p1 > out[n - 1].y1) {
+                out[n - 1].y1 = static_cast<uint16_t>(p1);
+            }
+        } else if (n < maxOut) {
+            out[n].y0 = static_cast<uint16_t>(p0);
+            out[n].y1 = static_cast<uint16_t>(p1);
+            ++n;
+        }
+    }
+
+    return n;
+}
+
+void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::presentBands(const RowSpan* spans, int count) {
+#if PR32_SEND_BUF_TIMING
     PR32_SEND_BUF_PROFILE_VARS();
 #endif
 
@@ -499,14 +603,21 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
     // for a single frame the wait/endWrite figures belong to its predecessor.
     if (dmaPending) {
         tft.dmaWait();
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_wait);
 #endif
         tft.endWrite();
-#ifdef PIXELROOT32_ENABLE_PROFILING
+#if PR32_SEND_BUF_TIMING
         PR32_SEND_BUF_PROFILE_ACC(pr32_acc_end);
 #endif
         dmaPending = false;
+    }
+
+    RowSpan physical[PresentBands::kMaxBands];
+    const int bandCount = mapLogicalBandsToPhysical(spans, count, physical, PresentBands::kMaxBands);
+    if (bandCount == 0) {
+        // Nothing to send: the frame's rows are already on the panel.
+        return;
     }
 
     uint8_t* spritePtr = (uint8_t*)spr.getPointer();
@@ -514,220 +625,110 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
         return;
     }
 
+    const bool is2x = (physicalWidth == logicalWidth * 2 && physicalHeight == logicalHeight * 2);
+    uint32_t pushedBytes = 0;
+    bool pushInFlight = false;
+
     tft.startWrite();
-    tft.setAddrWindow(xOffset, yOffset, physicalWidth, physicalHeight);
-#ifdef PIXELROOT32_ENABLE_PROFILING
-    PR32_SEND_BUF_PROFILE_ACC(pr32_acc_setup);
+
+    for (int b = 0; b < bandCount; ++b) {
+        const int bandY0 = physical[b].y0;
+        const int bandY1 = physical[b].y1;
+
+        // The address window changes, so the previous band's last block has to
+        // land before it is re-pointed.
+        if (pushInFlight) {
+            tft.dmaWait();
+#if PR32_SEND_BUF_TIMING
+            PR32_SEND_BUF_PROFILE_ACC(pr32_acc_wait);
 #endif
-
-    // INVARIANT - do NOT reset currentBuffer to 0 here.
-    //
-    // The index alternates continuously ACROSS frames. Each block is pushed from
-    // lineBuffer[currentBuffer] and the index is swapped immediately afterwards,
-    // so when the loop ends currentBuffer already points AWAY from the block left
-    // in flight. Starting the next frame from that value guarantees the first
-    // block is scaled into the buffer DMA is not reading.
-    //
-    // Resetting to 0 breaks that guarantee whenever the frame has an odd number of
-    // blocks (e.g. 320 physical lines at 30 lines/block = 11 blocks), because the
-    // in-flight buffer is then index 0 - exactly the one the reset would reuse.
-    int startY = 0;
-
-    // ---------------------------------------------------------
-    // STAGE 1: Pre-fill (First Block)
-    // ---------------------------------------------------------
-    bool is2x = (physicalWidth == logicalWidth * 2 && physicalHeight == logicalHeight * 2);
-
-    if (startY < physicalHeight) {
-        int endY = startY + activeLinesPerBlock;
-        if (endY > physicalHeight) endY = physicalHeight;
-        int numLines = endY - startY;
-
-        // Scale block 0
-        uint16_t* dst = lineBuffer[currentBuffer];
-
-#if PIXELROOT32_TFT_12BIT_COLOR
-        if (use12BitColor) {
-            convertBlockRgb444(spritePtr, startY, endY, is2x, (uint8_t*)dst);
-        } else
-#endif
-        if (!needsScaling()) {
-             // 1:1 Optimization for the first block
-             for (int i = 0; i < numLines; ++i) {
-                 uint8_t* srcRow = spritePtr + ((startY + i) * logicalWidth);
-                 const uint16_t* __restrict pLUT = paletteLUT;
-                 int x = 0;
-                 uint32_t* dst32 = (uint32_t*)dst;
-                 
-                 for (; x <= physicalWidth - 8; x += 8) {
-                     uint32_t p01 = ((uint32_t)pLUT[srcRow[x+1]] << 16) | pLUT[srcRow[x]];
-                     uint32_t p23 = ((uint32_t)pLUT[srcRow[x+3]] << 16) | pLUT[srcRow[x+2]];
-                     uint32_t p45 = ((uint32_t)pLUT[srcRow[x+5]] << 16) | pLUT[srcRow[x+4]];
-                     uint32_t p67 = ((uint32_t)pLUT[srcRow[x+7]] << 16) | pLUT[srcRow[x+6]];
-
-                     dst32[x/2]     = p01;
-                     dst32[x/2 + 1] = p23;
-                     dst32[x/2 + 2] = p45;
-                     dst32[x/2 + 3] = p67;
-                 }
-                 for (; x < physicalWidth; ++x) {
-                     dst[x] = pLUT[srcRow[x]];
-                 }
-                 dst += physicalWidth;
-             }
-        } else if (is2x) {
-            // 2x Fast-Path: Duplicate pixels and rows using 32-bit writes
-            for (int physY = startY; physY < endY; physY += 2) {
-                int srcY = physY / 2;
-                uint8_t* srcRow = spritePtr + (srcY * logicalWidth);
-                const uint16_t* __restrict pLUT = paletteLUT;
-                uint32_t* dst32 = (uint32_t*)dst;
-
-                for (int lx = 0; lx < logicalWidth; ++lx) {
-                    uint16_t color = pLUT[srcRow[lx]];
-                    dst32[lx] = (color << 16) | color; // Store two identical pixels
-                }
-                // Duplicate this line for the next physical row
-                std::memcpy(dst + physicalWidth, dst, physicalWidth * sizeof(uint16_t));
-                dst += physicalWidth * 2;
-            }
-        } else {
-            // Normal path with scaling
-            for (int physY = startY; physY < endY; ++physY) {
-                int srcY = yLUT[physY];
-                scaleLine(spritePtr, srcY, dst);
-                dst += physicalWidth;
-            }
+            pushInFlight = false;
         }
 
-#ifdef PIXELROOT32_ENABLE_PROFILING
-        PR32_SEND_BUF_PROFILE_ACC(pr32_acc_scale);
-#endif
-        // Start DMA transfer of block 0
-#if PIXELROOT32_TFT_12BIT_COLOR
-        if (use12BitColor) {
-            // pushPixelsDMA() dumps len 16-bit words verbatim (no byte swap, see
-            // the palette LUT note), so the packed byte stream is sent as
-            // byteCount/2 words. byteCount is even by the physicalWidth % 4
-            // guard in buildScaleLUTs().
-            tft.pushPixelsDMA(lineBuffer[currentBuffer],
-                              (uint32_t)(bytesPerLine444() * numLines) / 2u);
-        } else
-#endif
-        tft.pushPixelsDMA(lineBuffer[currentBuffer], physicalWidth * numLines);
-#ifdef PIXELROOT32_ENABLE_PROFILING
-        PR32_SEND_BUF_PROFILE_ACC(pr32_acc_push);
+        tft.setAddrWindow(xOffset, yOffset + bandY0, physicalWidth, bandY1 - bandY0);
+#if PR32_SEND_BUF_TIMING
+        PR32_SEND_BUF_PROFILE_ACC(pr32_acc_setup);
 #endif
 
-        // Prepare indices for the next one
-        currentBuffer = 1 - currentBuffer; // Switch to the other buffer
-        startY += activeLinesPerBlock;
-    }
-
-    // ---------------------------------------------------------
-    // STAGE 2: Pipeline (Main Loop)
-    // While DMA sends the PREVIOUS buffer, CPU calculates the CURRENT one
-    // ---------------------------------------------------------
-    while (startY < physicalHeight) {
-        int endY = startY + activeLinesPerBlock;
-        if (endY > physicalHeight) endY = physicalHeight;
-        int numLines = endY - startY;
-
-        // 2. CPU calculates the next block in the free buffer
-        // (SPI hardware is busy sending the opposite buffer in the background)
-        uint16_t* dst = lineBuffer[currentBuffer];
-
-#if PIXELROOT32_TFT_12BIT_COLOR
-        if (use12BitColor) {
-            convertBlockRgb444(spritePtr, startY, endY, is2x, (uint8_t*)dst);
-        } else
-#endif
-        // Optimization for 1:1 case (No scaling)
-        // We avoid xLUT and yLUT indirection for maximum speed
-        if (!needsScaling()) {
-             // Process block of lines directly
-             for (int i = 0; i < numLines; ++i) {
-                 uint8_t* srcRow = spritePtr + ((startY + i) * logicalWidth);
-                 const uint16_t* __restrict pLUT = paletteLUT;
-                 int x = 0;
-                 uint32_t* dst32 = (uint32_t*)dst;
-                 
-                 for (; x <= physicalWidth - 8; x += 8) {
-                     uint32_t p01 = ((uint32_t)pLUT[srcRow[x+1]] << 16) | pLUT[srcRow[x]];
-                     uint32_t p23 = ((uint32_t)pLUT[srcRow[x+3]] << 16) | pLUT[srcRow[x+2]];
-                     uint32_t p45 = ((uint32_t)pLUT[srcRow[x+5]] << 16) | pLUT[srcRow[x+4]];
-                     uint32_t p67 = ((uint32_t)pLUT[srcRow[x+7]] << 16) | pLUT[srcRow[x+6]];
-
-                     dst32[x/2]     = p01;
-                     dst32[x/2 + 1] = p23;
-                     dst32[x/2 + 2] = p45;
-                     dst32[x/2 + 3] = p67;
-                 }
-                 for (; x < physicalWidth; ++x) {
-                     dst[x] = pLUT[srcRow[x]];
-                 }
-                 dst += physicalWidth;
-             }
-        } else if (is2x) {
-            // 2x Fast-Path for the main loop blocks
-            for (int physY = startY; physY < endY; physY += 2) {
-                int srcY = physY / 2;
-                uint8_t* srcRow = spritePtr + (srcY * logicalWidth);
-                const uint16_t* __restrict pLUT = paletteLUT;
-                uint32_t* dst32 = (uint32_t*)dst;
-
-                for (int lx = 0; lx < logicalWidth; ++lx) {
-                    uint16_t color = pLUT[srcRow[lx]];
-                    dst32[lx] = (color << 16) | color;
-                }
-                std::memcpy(dst + physicalWidth, dst, physicalWidth * sizeof(uint16_t));
-                dst += physicalWidth * 2;
+        int startY = bandY0;
+        while (startY < bandY1) {
+            int endY = startY + activeLinesPerBlock;
+            if (endY > bandY1) {
+                endY = bandY1;
             }
-        } else {
-            // Normal path with scaling (using LUTs)
-            for (int physY = startY; physY < endY; ++physY) {
-                int srcY = yLUT[physY];
-                scaleLine(spritePtr, srcY, dst);
-                dst += physicalWidth;
+            const int numLines = endY - startY;
+
+            // INVARIANT - the index alternates continuously ACROSS frames and
+            // after every push, so it already points AWAY from the block left in
+            // flight and this scale cannot overwrite what DMA is streaming.
+            // Never reset currentBuffer to 0: a frame with an odd number of
+            // blocks would then reuse the in-flight buffer.
+            uint16_t* dst = lineBuffer[currentBuffer];
+            scaleBlockInto(spritePtr, startY, endY, is2x, dst);
+#if PR32_SEND_BUF_TIMING
+            PR32_SEND_BUF_PROFILE_ACC(pr32_acc_scale);
+#endif
+
+            // The block above was scaled while the previous one was on the wire;
+            // this is where the CPU actually needs the bus back.
+            if (pushInFlight) {
+                tft.dmaWait();
+#if PR32_SEND_BUF_TIMING
+                PR32_SEND_BUF_PROFILE_ACC(pr32_acc_wait);
+#endif
             }
+
+            uint32_t words = 0;
+            uint32_t bytes = 0;
+#if PIXELROOT32_TFT_12BIT_COLOR
+            if (use12BitColor) {
+                // pushPixelsDMA() dumps len 16-bit words verbatim (no byte
+                // swap), so the packed stream goes out as bytes/2 words.
+                bytes = static_cast<uint32_t>(bytesPerLine444()) * numLines;
+                words = bytes / 2u;
+            } else
+#endif
+            {
+                bytes = static_cast<uint32_t>(physicalWidth) * numLines * 2u;
+                words = static_cast<uint32_t>(physicalWidth) * numLines;
+            }
+
+            tft.pushPixelsDMA(lineBuffer[currentBuffer], words);
+            pushedBytes += bytes;
+#if PR32_SEND_BUF_TIMING
+            PR32_SEND_BUF_PROFILE_ACC(pr32_acc_push);
+#endif
+
+            currentBuffer = 1 - currentBuffer;
+            pushInFlight = true;
+            startY = endY;
         }
-
-#ifdef PIXELROOT32_ENABLE_PROFILING
-        PR32_SEND_BUF_PROFILE_ACC(pr32_acc_scale);
-#endif
-        // 2. Now we wait for DMA to finish the previous block
-        // If CPU calculation was slower than SPI, this returns immediately.
-        tft.dmaWait();
-#ifdef PIXELROOT32_ENABLE_PROFILING
-        PR32_SEND_BUF_PROFILE_ACC(pr32_acc_wait);
-#endif
-
-        // 3. Send the new calculated block
-#if PIXELROOT32_TFT_12BIT_COLOR
-        if (use12BitColor) {
-            tft.pushPixelsDMA(lineBuffer[currentBuffer],
-                              (uint32_t)(bytesPerLine444() * numLines) / 2u);
-        } else
-#endif
-        tft.pushPixelsDMA(lineBuffer[currentBuffer], physicalWidth * numLines);
-#ifdef PIXELROOT32_ENABLE_PROFILING
-        PR32_SEND_BUF_PROFILE_ACC(pr32_acc_push);
-#endif
-
-        // 4. Swap and advance
-        currentBuffer = 1 - currentBuffer;
-        startY += activeLinesPerBlock;
     }
-    
+
     // Leave the last block in flight and return with the write transaction still
-    // open. It is flushed at the top of the next sendBufferScaled(), so its SPI
-    // time overlaps the next frame's update + draw work instead of blocking here.
+    // open. It is flushed at the top of the next present, so its SPI time
+    // overlaps the next frame's update + draw work instead of blocking here.
     // waitForPendingDMA() closes it for any other bus user in the meantime.
     dmaPending = true;
+
+#if PR32_SEND_BUF_TIMING
+    const uint32_t totalUs = static_cast<uint32_t>(micros() - pr32_sendbuf_t0);
+#endif
+
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+    {
+        // Bytes this present actually handed to the panel: with a partial
+        // present that is the bands, not the window. This is the number the
+        // baseline probe compares against the full-frame cost.
+        pixelroot32::core::telemetry::noteBus(pr32_acc_setup, pr32_acc_scale,
+                                             pr32_acc_push, pr32_acc_wait,
+                                             pr32_acc_end, totalUs, pushedBytes);
+    }
+#endif
+
 #ifdef PIXELROOT32_ENABLE_PROFILING
 
     {
-        const uint32_t totalUs = static_cast<uint32_t>(micros() - pr32_sendbuf_t0);
         static uint32_t sumSetup = 0;
         static uint32_t sumScale = 0;
         static uint32_t sumPush = 0;
@@ -759,7 +760,7 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
 
                 log(LogLevel::Profiling,
                     // dmaWait/endWrite include the deferred tail of the previous frame,
-                    // flushed at the top of this call (see sendBufferScaled entry).
+                    // flushed at the top of this call (see presentBands entry).
                     "[TFT sendBufferScaled avg/%u fr] total %uu | setup %uu | scale %uu | dmaWait* %uu | pushDMA %uu | endWrite* %uu | Σparts %uu (Δ %d) | %u FPS (* = deferred tail of previous frame)",
                     static_cast<unsigned>(n),
                     static_cast<unsigned>(avgTotal),
@@ -782,6 +783,69 @@ void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::sendBufferScaled() {
         }
     }
 #endif
+}
+
+void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::scaleBlockInto(
+    uint8_t* spriteBase, int startY, int endY, bool is2x, uint16_t* dst) {
+    (void)is2x;
+
+#if PIXELROOT32_TFT_12BIT_COLOR
+    if (use12BitColor) {
+        convertBlockRgb444(spriteBase, startY, endY, is2x, (uint8_t*)dst);
+        return;
+    }
+#endif
+
+    if (!needsScaling()) {
+        // 1:1 - no LUT indirection, four palette lookups per 32-bit store.
+        for (int i = 0; i < endY - startY; ++i) {
+            const uint8_t* srcRow = spriteBase + ((startY + i) * logicalWidth);
+            const uint16_t* __restrict pLUT = paletteLUT;
+            int x = 0;
+            uint32_t* dst32 = (uint32_t*)dst;
+
+            for (; x <= physicalWidth - 8; x += 8) {
+                uint32_t p01 = ((uint32_t)pLUT[srcRow[x+1]] << 16) | pLUT[srcRow[x]];
+                uint32_t p23 = ((uint32_t)pLUT[srcRow[x+3]] << 16) | pLUT[srcRow[x+2]];
+                uint32_t p45 = ((uint32_t)pLUT[srcRow[x+5]] << 16) | pLUT[srcRow[x+4]];
+                uint32_t p67 = ((uint32_t)pLUT[srcRow[x+7]] << 16) | pLUT[srcRow[x+6]];
+
+                dst32[x/2]     = p01;
+                dst32[x/2 + 1] = p23;
+                dst32[x/2 + 2] = p45;
+                dst32[x/2 + 3] = p67;
+            }
+            for (; x < physicalWidth; ++x) {
+                dst[x] = pLUT[srcRow[x]];
+            }
+            dst += physicalWidth;
+        }
+        return;
+    }
+
+    if (is2x) {
+        // 2x fast path: duplicate pixels and rows with 32-bit stores.
+        for (int physY = startY; physY < endY; physY += 2) {
+            const int srcY = physY / 2;
+            const uint8_t* srcRow = spriteBase + (srcY * logicalWidth);
+            const uint16_t* __restrict pLUT = paletteLUT;
+            uint32_t* dst32 = (uint32_t*)dst;
+
+            for (int lx = 0; lx < logicalWidth; ++lx) {
+                const uint16_t color = pLUT[srcRow[lx]];
+                dst32[lx] = (color << 16) | color;
+            }
+            std::memcpy(dst + physicalWidth, dst, physicalWidth * sizeof(uint16_t));
+            dst += physicalWidth * 2;
+        }
+        return;
+    }
+
+    for (int physY = startY; physY < endY; ++physY) {
+        const int srcY = yLUT[physY];
+        scaleLine(spriteBase, srcY, dst);
+        dst += physicalWidth;
+    }
 }
 
 void IRAM_ATTR pr32::drivers::esp32::TFT_eSPI_Drawer::scaleLine(const uint8_t* spriteBase, int srcY, uint16_t* dst) {

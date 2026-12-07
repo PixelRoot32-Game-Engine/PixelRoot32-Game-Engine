@@ -90,9 +90,11 @@ graph TD
 | Touch Input | `PIXELROOT32_ENABLE_TOUCH` | Disabled |
 | Networking (ESP-NOW) | `PIXELROOT32_ENABLE_NETWORKING` | Disabled |
 | Persistence (save data) | `PIXELROOT32_ENABLE_PERSISTENCE` | Disabled |
-| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
+| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Disabled |
 | Static tilemap FB snapshot (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled (`PlatformDefaults.h`) |
 | Scroll-aware static layer snapshot | `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` | Disabled (`0`) |
+| Partial present (row bands) | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Disabled |
+| Render telemetry | `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Disabled |
 | Debug Overlay | `PIXELROOT32_ENABLE_DEBUG_OVERLAY` | Disabled |
 
 ---
@@ -104,6 +106,7 @@ On ESP32 with **TFT_eSPI** (`TFT_eSPI_Drawer`), the logical framebuffer is typic
 1. **`Renderer::beginFrame()`** obtains a pointer to that buffer via **`DrawSurface::getSpriteBuffer()`** (when the driver supports it), clears the buffer, then draws the scene.
 2. **1bpp / 2bpp / 4bpp tilemaps and sprites** write **directly into that buffer** (matching TFT_eSPI's 8bpp packing for RGB565), avoiding a virtual `drawPixel` per pixel. The 1bpp path — all text, `MultiSprite` layers and 1bpp tilemaps — joined the direct path in `d6dc9ae`; the virtual route remains as the fallback for surfaces without an 8bpp buffer (U8G2, SDL2).
 3. **`present()` / `sendBuffer()`** converts logical 8bpp rows to **RGB565** — or to packed **RGB444** when `PIXELROOT32_TFT_12BIT_COLOR=1` — using a LUT and pushes pixels to the panel via **DMA**. The last block of the frame is left in flight and flushed at the start of the next `sendBuffer()`, so its SPI time overlaps the next frame's work; see the **shared SPI bus contract** in [Driver Layer](./layer-drivers.md#tft_espi-driver).
+4. **`Renderer::presentPartial()`** — with `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and the dirty grid on — replaces the full-frame push with up to 8 row bands (`graphics/PresentBands.h`, `kMaxBands`) built from the union of the current and previous frame's marks, and `TFT_eSPI_Drawer::presentBands()` opens one `setAddrWindow` per band through the same block, DMA and profiling pipeline. It falls back to a full frame at `0.75` coverage (`kFullFrameThreshold`), on a fully dirty grid, or when nothing was marked, and is refused on any frame that drew a `LayerType::Static` tilemap layer. `TFT_eSPI_Drawer::sendBufferScaled()` is a one-line wrapper around `presentBands()` with a single full-frame span, so full and partial present share one pipeline and the deferred-DMA flush lives in `presentBands()`.
 
 ### Static Tilemap Layer Cache
 

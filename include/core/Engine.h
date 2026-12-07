@@ -361,6 +361,20 @@ protected:
     unsigned long deltaTime;      ///< Calculated time difference between frames.
 
     /**
+     * @brief Scene generation the last drawn frame belonged to.
+     *
+     * `SceneManager` bumps its generation whenever the scene stack changes (a
+     * scene switch, push or pop). When this differs at the top of draw(), the
+     * frame is not a continuation of the previous one, so a selective clear
+     * would leave the previous scene's pixels outside the new scene's dirty
+     * marks and a warm `StaticLayerSnapshot` restore would repaint only those
+     * cells. Forcing a full redraw makes beginFrame() take its full-clear path,
+     * which makes the snapshot copy the whole buffer and the present send the
+     * whole frame. Steady frames keep the generation, and their bands.
+     */
+    uint32_t lastDrawnSceneGeneration_ = 0;
+
+    /**
      * @brief Updates the game logic.
      * 
      * Called once per frame. Updates the input manager and the current scene.

@@ -15,6 +15,9 @@
 #include "../../test_config.h"
 #include "core/Log.h"
 #include "platforms/EngineConfig.h"
+// Included on purpose: this TU must see the level mapping through the
+// compatibility header too, so a stale inline copy there cannot shadow the sink.
+#include "platforms/PlatformLog.h"
 
 #include <cstdio>
 #include <cstring>
@@ -52,6 +55,15 @@ void test_platform_log_level_to_string_error(void) {
 void test_platform_log_level_to_string_profiling(void) {
     const char* result = levelToString(LogLevel::Profiling);
     TEST_ASSERT_EQUAL_STRING("[PROFILING] ", result);
+}
+
+// Verifies every level resolves through platforms/PlatformLog.h itself, which
+// is the include path a stale inline copy of levelToString() would shadow.
+void test_platform_log_header_level_to_string(void) {
+    TEST_ASSERT_EQUAL_STRING("[INFO] ", levelToString(LogLevel::Info));
+    TEST_ASSERT_EQUAL_STRING("[PROFILING] ", levelToString(LogLevel::Profiling));
+    TEST_ASSERT_EQUAL_STRING("[WARN] ", levelToString(LogLevel::Warning));
+    TEST_ASSERT_EQUAL_STRING("[ERROR] ", levelToString(LogLevel::Error));
 }
 
 void test_platform_log_level_to_string_default_fallback(void) {
@@ -163,6 +175,7 @@ int main(void) {
     RUN_TEST(test_platform_log_level_to_string_error);
     RUN_TEST(test_platform_log_level_to_string_profiling);
     RUN_TEST(test_platform_log_level_to_string_default_fallback);
+    RUN_TEST(test_platform_log_header_level_to_string);
     
     RUN_TEST(test_platform_log_level_conversions_complete);
     RUN_TEST(test_platform_log_all_levels_unique);
