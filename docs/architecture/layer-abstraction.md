@@ -96,11 +96,13 @@ Structure that detects and exposes hardware capabilities at runtime.
 namespace pixelroot32::platforms {
     struct PlatformCapabilities {
         bool hasDualCore;       // Multi-core support (ESP32, ESP32-S3)
+        bool hasWifi;           // Wi-Fi radio present
+        bool hasBluetooth;      // Bluetooth radio present
+        int coreCount;          // Cores available to the engine
         int audioCoreId;        // Recommended core for audio (0 on ESP32)
         int mainCoreId;         // Recommended core for game loop (1 on ESP32)
-        bool hasFPU;            // Floating-point unit available
-        size_t totalSRAM;       // Total SRAM available
-        bool hasPSRAM;          // External SPI RAM available (S3)
+        int audioPriority;      // Recommended audio task priority
+        static PlatformCapabilities detect();
     };
 }
 ```
@@ -108,11 +110,13 @@ namespace pixelroot32::platforms {
 **Usage**:
 
 ```cpp
-auto caps = pixelroot32::platforms::detectCapabilities();
+auto caps = pixelroot32::platforms::PlatformCapabilities::detect();
 if (caps.hasDualCore) {
     // Use dual-core audio scheduling
 }
 ```
+
+The structure describes **core topology only**. It deliberately carries no memory fields — there is no `totalSRAM`, `hasPSRAM` or `hasFPU` — and the engine has no PSRAM allocator: `include/platforms/PlatformMemory.h` is a set of Flash access macros (`PROGMEM`, `pgm_read_*`) and wraps no allocation. A debug build that needs heap numbers reads them from the platform directly with `ESP.getFreeHeap()` / `ESP.getHeapSize()`, the same source the debug overlay uses; the largest contiguous block (`ESP.getMaxAllocHeap()`) is what decides whether a frame-sized cache can be reserved at all.
 
 ---
 

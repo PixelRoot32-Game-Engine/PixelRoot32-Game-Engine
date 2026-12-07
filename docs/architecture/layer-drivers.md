@@ -42,6 +42,24 @@ The primary color display driver using the popular TFT_eSPI library.
 - ST7735 (128x128, 160x128)
 - ILI9341 (320x240)
 
+### Framebuffer snapshot pipeline (driver contract)
+
+The three caches — `StaticTilemapLayerCache`, `StaticLayerSnapshot` and `ScrollingLayerSnapshot` — do their work on the **8bpp logical framebuffer**, not on the panel. They obtain it with `DrawSurface::getSpriteBuffer()`, so a driver that returns `nullptr` there simply makes them unavailable: every entry point reports cold and the scene draws normally.
+
+| Driver | `getSpriteBuffer()` | Consequence |
+|---|---|---|
+| `TFT_eSPI_Drawer` | non-null (`TFT_eSprite`) | The caches work; the ESP32 path this exists for |
+| `U8G2_Drawer` | null | 1bpp output, no snapshot |
+| `SDL2_Drawer` | null | Native builds get no snapshot outside tests; the host suites supply one through `test/mocks/MockDrawSurface.h` |
+
+`ScrollingLayerSnapshot` adds three driver-facing requirements on top of that:
+
+- **Display offset is moved and restored.** `capture()` and `recenter()` walk the world in view-sized panels: each panel sets `Renderer::setDisplayOffset()` to that panel's world origin, draws the static layers, and copies the panel out of the framebuffer. The caller's incoming offset is restored before returning, and the caller's next draw must never observe a panel offset. `getXOffset()` / `getYOffset()` are what a scene converts back to a camera anchor (`camX = -renderer.getXOffset()`).
+- **Each panel starts from a cleared framebuffer.** The class memsets the logical frame before every panel, so a background that does not cover the whole view lands in the buffer the way a fresh frame would show it. The panel draw is the scene's own callback, so with a per-panel clear nothing of the previous panel leaks into the next.
+- **Bytes written outside the draw paths must be declared.** Row copies and `memmove` write the framebuffer without going through a draw primitive, so nothing marks those cells. `ScrollingLayerSnapshot` calls `Renderer::markScrollingSnapshotRect()` (declared only while `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1`) after `restore()`, `capture()` and `recenter()`; without it a dirty-region present would send only the cells the movers touched and leave the panel on the previous frame.
+
+The clear of `beginFrame()` is suppressed only through the same public advice path the other caches use (`Renderer::accumulateFramebufferClearSuppressionAdvice`), and only on frames a `restore()` will cover. On a cold capture the clear still happens, because the panels need it. See [ESP32 Rendering Pipeline and Tilemap Caching](./architecture-index.md#esp32-rendering-pipeline-and-tilemap-caching) for the cache contracts and [Graphics API](../api/graphics.md#scroll-aware-static-layer-snapshot-scrollinglayersnapshot) for the snapshot API.
+
 ### U8G2 Driver
 
 Driver for monochrome OLED displays using the U8G2 library.
