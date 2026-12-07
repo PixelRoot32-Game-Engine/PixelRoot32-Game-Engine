@@ -598,6 +598,58 @@ Call `invalidate()` whenever the static layers would draw differently — a pale
 
 > **Capture order matters:** whatever is on the framebuffer when `capture()` runs is what every later `restore()` puts back. Capture after the static layers and *before* anything dynamic, or a moving actor is baked into the background. Entities that must be depth-sorted against a mover — scenery the player walks both behind and in front of — belong outside the snapshot, in the per-frame sort.
 
+### ScrollingLayerSnapshot Integration
+
+`StaticLayerSnapshot` above has to be invalidated as soon as the camera moves, so a room that pixel-scrolls gets nothing from it. `ScrollingLayerSnapshot` (requires `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1`, default `0`) keeps the view plus a margin on each axis, so a camera delta inside that margin restores from the buffer instead of redrawing the background — and one pixel past the margin slides the buffer instead of recapturing it.
+
+```cpp
+// Scene::init() — allocates, so never in the game loop. The recommended margin
+// is 16 px per axis; 0 on one axis gives horizontal- or vertical-only scrolling.
+if (!scrolling_.allocateForRenderer(renderer, ScrollingLayerSnapshot::kRecommendedMargin,
+                                   ScrollingLayerSnapshot::kRecommendedMargin)) {
+    // Unsupported driver, rejected geometry or failed allocation: draw normally.
+}
+
+// The scene declares the callback the snapshot uses to draw its static layers
+// in world coordinates:
+//     static void drawStaticLayers(void* user, Renderer& renderer);
+
+// Scene::adviseFramebufferBeforeBeginFrame() — lets beginFrame() skip its clear
+// on the frames restore() will cover anyway. Purely an optimisation.
+scrolling_.adviseFramebufferBeforeBeginFrame(renderer, -renderer.getXOffset(),
+                                             -renderer.getYOffset());
+
+// Scene::draw(), after renderer.beginFrame(), before anything dynamic:
+const int cameraX = -renderer.getXOffset();
+const int cameraY = -renderer.getYOffset();
+const ScrollingLayerDrawContext ctx{this, &BigRoomScene::drawStaticLayers};
+if (scrolling_.restore(renderer, cameraX, cameraY)) {
+    // The buffer served this frame's camera.
+} else if (scrolling_.recenter(renderer, cameraX, cameraY, ctx)) {
+    // The buffer slid; the view is already on the framebuffer.
+} else if (!scrolling_.capture(renderer, cameraX, cameraY, ctx)) {
+    // Not allocated (a 320×240 classic, SDL2/U8G2 with no 8bpp framebuffer,
+    // rejected margins) or the capture itself failed: draw the static layer
+    // with the normal path, exactly as before the flag existed.
+    drawFloor(renderer);
+}
+drawPlayerAndEnemies(renderer);   // dynamics, exactly as before
+```
+
+| Camera delta since the capture | Call | What it costs |
+|---|---|---|
+| `0 … margin` on both axes | `restore()` | one row copy per view row |
+| `margin + 1 … 2 × margin` | `recenter()` | a `memmove` of the buffer plus up to two view-sized strip draws per axis, four on a diagonal |
+| anything larger | `capture()` | up to four view-sized background draws |
+
+Three things to plan for:
+
+- **The DRAM.** The buffer is `(W + 2·Mx) × (H + 2·My)` bytes: 25,600 B at 128×128 with margin 16, on top of a 16,384 B framebuffer. A 320×240 classic cannot reserve even the smallest useful buffer, so `allocateForRenderer()` fails there and the scene keeps its current drawing path. `reservedByteCount()` reports what was actually reserved.
+- **The invalidation.** Call `invalidate()` on a palette change, a `runtimeMask` change, a tile animation step inside the captured region, or a scene change. The class detects only geometry, by design.
+- **One mechanism per scene.** This, `StaticLayerSnapshot` and `StaticTilemapLayerCache` all own a framebuffer-sized or larger buffer and suppress the same clear; they are alternatives, never complements.
+
+`capture()` and `recenter()` both leave the view on the framebuffer and marked dirty, so the frame after either one is a full present — the caller never repairs the framebuffer by hand. It also does not buy FPS: while scrolling every cell is dirty, so the present still sends the full frame and the gain is background-draw (`dwork`) headroom.
+
 #### Scene Stacking Contract
 
 When using `StaticTilemapLayerCache` with stacked scenes:

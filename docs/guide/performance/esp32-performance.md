@@ -74,6 +74,24 @@ build_flags =
 
 See [`graphics/iso_dungeon`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/iso_dungeon) in PixelRoot32-Demo-Projects for a working consumer.
 
+### Scroll-Aware Layer Snapshot (`PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT`)
+
+Keeps the static background of a **pixel-scrolling** room from being redrawn. The snapshot above must be invalidated the moment the camera moves, so a scrolling scene gets nothing from it; this one caches the view plus a margin per axis and serves small camera deltas out of the buffer.
+
+- **Benefit**: the background draw (`dwork`) disappears on frames whose camera delta fits the margin, and a delta one pixel past it slides the buffer (`memmove` plus up to two strip draws per axis, four on a diagonal) instead of recapturing. A cold capture is up to four view-sized background draws, each preceded by a logical framebuffer clear.
+- **RAM cost**: `(W + 2·Mx) × (H + 2·My)` bytes of internal DRAM per allocating scene — **25,600 B** at 128×128 with the recommended margin of 16, against a 16,384 B framebuffer. At 320×240 nothing fits: the smallest useful buffer (322×240 with `M=1`, horizontal only) is 77,280 B, while the measured contiguous-block ceiling after `Engine::init()` on the classic board is **59,380 B**. `allocate...` fails there and the scene draws as before; a tile-source variant for that board is future work, not this class.
+- **When it pays off**: a room that scrolls a few pixels per frame in one or both axes, with a background that is expensive to draw. Allocate in `Scene::init()`, never in the loop.
+- **When it does not**: a camera oscillating around `margin + 1`, which recenters almost every frame at the cost of up to two background draws per axis.
+- **What it does not buy**: FPS. While scrolling every cell is dirty, so the present still sends the full frame; the win is `dwork` headroom to spend on game logic.
+- **Flag off**: the class is still declared and every method is a no-op, or returns `false`/`0`, so callers compile unchanged and the implementation is compiled out of the translation unit.
+
+```ini
+build_flags =
+    -DPIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1
+```
+
+Usage and the full caller contract: [Rendering guide — ScrollingLayerSnapshot Integration](../rendering.md#scrollinglayersnapshot-integration).
+
 ### Single-Core Resource Contention (ESP32-C3)
 
 Single-core architectures (like the ESP32-C3) run the game logic, display transfers, and audio synthesis on a single core.

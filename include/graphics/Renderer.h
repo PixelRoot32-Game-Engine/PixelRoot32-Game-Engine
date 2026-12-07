@@ -853,6 +853,32 @@ public:
      */
     void forceFullRedraw();
 
+#if PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
+    /**
+     * @brief Marks a logical rectangle as dirty for this frame's present.
+     *
+     * `ScrollingLayerSnapshot` writes bytes into the logical framebuffer outside
+     * every draw path, so nothing marks the cells it repainted. With dirty
+     * regions enabled the present then sends only the cells the movers touched
+     * and the panel keeps the previous frame. This is the missing mark: the
+     * snapshot calls it after restore(), capture() and recenter(), and it is the
+     * only public entry that exists for that purpose.
+     *
+     * Coordinates are logical pixels, clipped to the logical view; an empty
+     * rectangle, or one that misses the view entirely, marks nothing. No-op
+     * when dirty regions are compiled out or the grid could not be allocated.
+     *
+     * Only declared when `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` is on:
+     * with the flag off nothing calls it, so it must not exist in the API.
+     *
+     * @param x Left edge of the rectangle in logical pixels.
+     * @param y Top edge of the rectangle in logical pixels.
+     * @param w Width in pixels.
+     * @param h Height in pixels.
+     */
+    void markScrollingSnapshotRect(int x, int y, int w, int h);
+#endif
+
     /**
      * Clears framebuffer clear-suppression planning for this frame (call once before stacked scenes advise).
      * No-op when dirty regions are disabled.

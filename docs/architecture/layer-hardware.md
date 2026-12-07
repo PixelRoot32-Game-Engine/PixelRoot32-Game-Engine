@@ -62,12 +62,16 @@ The engine uses `PlatformCapabilities` structure to detect hardware at runtime:
 ```cpp
 struct PlatformCapabilities {
     bool hasDualCore;      // Multi-core support
+    bool hasWifi;          // Wi-Fi radio present
+    bool hasBluetooth;     // Bluetooth radio present
+    int coreCount;         // Cores available to the engine
     int audioCoreId;       // Recommended core for audio
     int mainCoreId;        // Recommended core for game loop
-    bool hasFPU;           // Floating-point unit available
-    size_t totalSRAM;      // Total SRAM available
+    int audioPriority;     // Recommended audio task priority
 };
 ```
+
+The struct reports core topology and no memory data: there is no `totalSRAM`, `hasPSRAM` or `hasFPU` field. The engine also has no PSRAM allocator (`include/platforms/PlatformMemory.h` holds Flash access macros only), so a buffer is reserved in internal DRAM at the point where its size is known. Debug builds read heap figures from `ESP.getFreeHeap()` / `ESP.getHeapSize()`; the contiguous-block ceiling (`ESP.getMaxAllocHeap()`) is the number that decides whether a frame-sized cache fits.
 
 ---
 

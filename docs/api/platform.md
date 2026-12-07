@@ -8,7 +8,7 @@
 
 ## Overview
 
-The Platform module provides a hardware abstraction layer (HAL) for the engine. It ensures that platform-specific features (like memory allocation on the ESP32) can be used optimally, while falling back to standard implementations on other platforms (like Windows/Linux via SDL2).
+The Platform module provides a hardware abstraction layer (HAL) for the engine. It ensures that platform-specific features (such as reading data stored in Flash) can be used uniformly, while falling back to standard implementations on other platforms (like Windows/Linux via SDL2).
 
 ## Key Concepts
 
@@ -67,33 +67,33 @@ The engine uses macros to detect the current platform. You can use these in your
 #endif
 ```
 
-### Platform Memory Allocation
+### Platform Memory (Flash access macros)
 
-On the ESP32, standard `malloc` and `new` allocate from the default internal RAM. However, the ESP32 also has external PSRAM and faster internal IRAM. The `PlatformMemory` macros abstract these platform-specific allocations. On PC, these macros safely fall back to standard `malloc`/`free`.
+`include/platforms/PlatformMemory.h` publishes **Flash-versus-RAM access macros only** — it does not wrap allocation. Everything the engine allocates (framebuffer, render caches, entity pools) comes from the default allocator, which on the ESP32 is internal DRAM.
 
-| Macro | Description |
-|-------|-------------|
-| `PR32_MALLOC(size)` | Standard allocation (internal RAM). |
-| `PR32_MALLOC_PSRAM(size)` | Allocates in external PSRAM (if available). Great for large tilemaps or audio buffers. |
-| `PR32_MALLOC_DMA(size)` | Allocates DMA-capable memory. Required for SPI display buffers. |
-| `PR32_FREE(ptr)` | Safely frees memory allocated by any of the above macros. |
+| Macro | ESP32 / ESP8266 mapping | Native mapping |
+|-------|-------------------------|----------------|
+| `PIXELROOT32_FLASH_ATTR` | `PROGMEM` | (empty) |
+| `PIXELROOT32_STRCMP_P` | `strcmp_P` | `strcmp` |
+| `PIXELROOT32_MEMCPY_P` | `memcpy_P` | `memcpy` |
+| `PIXELROOT32_READ_BYTE_P`, `_WORD_`, `_DWORD_`, `_FLOAT_`, `_PTR_` | `pgm_read_*` | direct dereference |
+
+**There is no PSRAM allocator.** `PR32_MALLOC_PSRAM`, `PR32_MALLOC_DMA` and `PR32_FREE` do not exist in the engine, and external PSRAM is neither managed nor used by it. A buffer that must live in internal DRAM is reserved with `std::malloc` at the point where its size is known — `Scene::init()` for the render caches — or with the target SDK's own API in game code.
 
 **Usage Example:**
 ```cpp
 #include "platforms/PlatformMemory.h"
 
-// Allocate a large buffer in PSRAM to save precious internal RAM
-uint8_t* largeBuffer = (uint8_t*)PR32_MALLOC_PSRAM(1024 * 1024);
-
-if (largeBuffer != nullptr) {
-    // Use buffer...
-    PR32_FREE(largeBuffer);
-}
+// Store data in Flash and read it back the same way on both platforms.
+const char message[] PIXELROOT32_FLASH_ATTR = "Hello";
+uint8_t first = PIXELROOT32_READ_BYTE_P(message);
 ```
 
 ### Platform Capabilities
 
-Detected hardware capabilities, such as the number of CPU cores and recommended audio task pinning. 
+Detected hardware capabilities. `PlatformCapabilities::detect()` reports the core topology only — `hasDualCore`, `hasWifi`, `hasBluetooth`, `coreCount`, `audioCoreId`, `mainCoreId`, `audioPriority` — which is what the engine needs to pin the audio task and the game loop.
+
+It carries **no memory fields**: there is no `totalSRAM`, `hasPSRAM` or `hasFPU`. For heap telemetry in a debug build, call `ESP.getFreeHeap()` / `ESP.getHeapSize()` directly; the largest *contiguous* block (`ESP.getMaxAllocHeap()`) is what decides whether a frame-sized buffer can be reserved at all.
 
 > **Note**: For detailed information on the `PlatformCapabilities` struct, refer to the [Core Module](core.md#platformcapabilities).
 
