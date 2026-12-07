@@ -19,6 +19,31 @@
 namespace pixelroot32::graphics {
 
 /**
+ * @struct ScrollingLayerDrawContext
+ * @brief Pointer-to-function pair that draws the static layers in world space.
+ *
+ * The style guide forbids `std::function`, so the caller hands over a plain
+ * function pointer plus its own opaque context. The snapshot never draws
+ * anything itself: it decides WHICH panel of the world to render and at what
+ * display offset, and the callback is expected to draw in world coordinates so
+ * that the renderer's offset places it correctly. That keeps the class
+ * independent of how -- or with what -- the background is drawn.
+ */
+struct ScrollingLayerDrawContext {
+    /// Caller-owned state, passed straight through to `drawStaticLayers`.
+    void* user = nullptr;
+
+    /**
+     * @brief Draws the static layers for the current display offset.
+     *
+     * Called once per panel during capture(), with the renderer's display
+     * offset already set to the panel's world origin. Draw in world
+     * coordinates; the renderer applies the offset.
+     */
+    void (*drawStaticLayers)(void* user, Renderer& renderer) = nullptr;
+};
+
+/**
  * @class ScrollingLayerSnapshot
  * @brief Snapshot of a static background that survives a scrolling camera.
  *
@@ -69,12 +94,12 @@ namespace pixelroot32::graphics {
  *     // keeps reporting false.
  * }
  *
- * // Per frame, after beginFrame(), before anything dynamic:
+ * // Per frame, after beginFrame(), before anything dynamic. The scene declares
+ * // `static void drawStaticLayers(void* user, Renderer& renderer);`.
  * const int camX = -renderer.getXOffset();
  * const int camY = -renderer.getYOffset();
  * if (!scrolling_.restore(renderer, camX, camY)) {
- *     drawMyStaticLayers(renderer);
- *     scrolling_.capture(renderer, camX, camY);
+ *     scrolling_.capture(renderer, camX, camY, {this, &Scene::drawStaticLayers});
  * }
  * @endcode
  *
@@ -160,28 +185,41 @@ public:
     /**
      * @brief Captures the static layers for the view anchored at (cameraX, cameraY).
      *
-     * Draws the buffer in view-sized panels, then leaves the VIEW on the
-     * framebuffer and marks it, so the caller can capture before drawing
-     * anything dynamic and needs no extra repair step. The incoming display
-     * offset is restored before returning.
+     * Draws the buffer in view-sized panels -- `ceil(Sw / W) × ceil(Sh / H)`,
+     * at most 2×2 because a margin is at most half its axis -- each one at the
+     * display offset that puts that panel's world origin at logical (0,0). The
+     * logical framebuffer is cleared before each panel so a background that
+     * only partially covers the view still lands in the buffer the way a fresh
+     * frame would show it.
+     *
+     * On return the VIEW is on the framebuffer and marked in the current dirty
+     * grid, so the caller can capture before drawing anything dynamic and needs
+     * no repair step. The incoming display offset is restored first, which is
+     * what makes the caller's next draw land where it expected.
+     *
+     * Requires a driver that exposes an 8bpp logical framebuffer (C9) and a
+     * renderer logical size equal to the one the buffer was allocated for; a
+     * resolution change since allocation reports false rather than copying
+     * across mismatched strides.
      *
      * @param renderer Renderer that draws the static layers.
      * @param cameraX  World X of the view's top-left corner.
      * @param cameraY  World Y of the view's top-left corner.
-     * @return false when the snapshot is not allocated or the driver exposes no
-     *         8bpp framebuffer.
-     *
-     * @todo T3: real body. Declared and stubbed now so callers and the T2
-     *       surface are fixed; the panel-drawing callback parameter is added
-     *       with the implementation.
+     * @param ctx      Callback that draws the static layers in world space.
+     * @return false when the snapshot is not allocated, the callback is null,
+     *         the driver exposes no 8bpp framebuffer, or the logical size
+     *         changed since allocation. The framebuffer is untouched in that
+     *         case, so the caller can draw normally.
      */
-    [[nodiscard]] bool capture(Renderer& renderer, int cameraX, int cameraY);
+    [[nodiscard]] bool capture(Renderer& renderer, int cameraX, int cameraY,
+                               const ScrollingLayerDrawContext& ctx);
 
     /**
      * @brief True when restore() can serve this camera position.
      *
      * Requires a valid capture and a delta inside the margin on each axis; a
-     * delta of exactly `margin` is in range, `margin + 1` is not.
+     * delta of exactly `margin` is in range, `margin + 1` is not, and delta 0
+     * is the ordinary case where the camera did not move.
      *
      * @param cameraX World X of the view's top-left corner.
      * @param cameraY World Y of the view's top-left corner.
@@ -192,13 +230,18 @@ public:
     /**
      * @brief Copies the view out of the buffer and marks what it repainted.
      *
+     * Row copy from the buffer's `(marginX + dx, marginY + dy)` to the logical
+     * framebuffer, where `dx`/`dy` are the camera delta since the capture. The
+     * whole view is marked in the current dirty grid, because those bytes were
+     * written outside every draw path and the present would otherwise skip them.
+     *
      * @param renderer Renderer whose framebuffer receives the view.
      * @param cameraX  World X of the view's top-left corner.
      * @param cameraY  World Y of the view's top-left corner.
-     * @return false when there is no capture or the delta exceeds the margin,
-     *         which is the caller's signal to recenter or redraw and capture.
-     *
-     * @todo T4: real body.
+     * @return false when there is no capture, the delta exceeds the margin, or
+     *         the logical size changed since allocation -- the caller's signal
+     *         to recenter or redraw and capture. The framebuffer is left
+     *         untouched on that path.
      */
     [[nodiscard]] bool restore(Renderer& renderer, int cameraX, int cameraY);
 
@@ -242,16 +285,33 @@ private:
 
     std::unique_ptr<uint8_t, SnapshotBufferDeleter> snapshotBytes;
     std::size_t snapshotByteCount = 0;
-    /// Buffer geometry, recorded at allocation for T3/T4: the row copy needs the
-    /// stride, the recentre needs the row count, and the view size cannot be
-    /// recovered from the stride without knowing how the margin was split. The
-    /// margins are stored as int because the public API takes int and a
+    /// Buffer geometry, recorded at allocation for the row copies: the view size
+    /// cannot be recovered from the stride without knowing how the margin was
+    /// split. Margins are stored as int because the public API takes int and a
     /// validated margin is never negative -- no truncating conversion anywhere.
     std::size_t bufferStride = 0;
     std::size_t bufferRows = 0;
     int bufferMarginX = 0;
     int bufferMarginY = 0;
-    bool snapshotValid = false;
+
+    /// Camera anchor of the stored capture. Meaningful only while captured.
+    int captureCameraX = 0;
+    int captureCameraY = 0;
+
+    /// True once capture() has succeeded and until invalidate()/clear()/realloc.
+    /// This is the whole of isValid(): a capture is the only thing that can make
+    /// a snapshot restorable, so `valid` and `captured` are one state, not two.
+    bool captured = false;
+
+    /**
+     * @brief True when the buffer and the renderer still agree.
+     *
+     * Buffer held, driver exposes the 8bpp logical framebuffer (C9), and the
+     * renderer's logical view still matches the one the buffer was allocated
+     * for (C2). A mismatch means every stride would be wrong, so callers must
+     * report "unavailable" instead of copying across it.
+     */
+    [[nodiscard]] bool usable(Renderer& renderer) const;
 #endif
 };
 
