@@ -197,6 +197,42 @@ namespace pixelroot32::graphics {
         }
     }
 
+#if PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
+    void Renderer::markScrollingSnapshotRect(int x, int y, int w, int h) {
+        // Same shape as the private markDirtyLogicalRect below, plus the clip to
+        // the logical view: the caller is a cache that writes framebuffer bytes
+        // directly, so it must declare exactly what it touched or the present
+        // skips those cells and the panel lags a frame behind.
+        if constexpr (!pixelroot32::platforms::config::EnableDirtyRegions) {
+            (void)x;
+            (void)y;
+            (void)w;
+            (void)h;
+            return;
+        }
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        // Wide intermediates so `x + w` cannot overflow on an absurd argument;
+        // the clip itself is the logical view, not the dirty grid's 8x8 bounds.
+        const long long rightEdge = static_cast<long long>(x) + static_cast<long long>(w);
+        const long long bottomEdge = static_cast<long long>(y) + static_cast<long long>(h);
+        const int x1 = x > 0 ? x : 0;
+        const int y1 = y > 0 ? y : 0;
+        const int x2 = rightEdge < logicalWidth ? static_cast<int>(rightEdge) : logicalWidth;
+        const int y2 = bottomEdge < logicalHeight ? static_cast<int>(bottomEdge) : logicalHeight;
+        if (x1 >= x2 || y1 >= y2) {
+            return;
+        }
+        // No grid (allocation failed, or dirty regions never sized it): there is
+        // nothing to mark and the present falls back to the full frame anyway.
+        if (dirtyGrid.getCols() == 0 || dirtyGrid.getRows() == 0) {
+            return;
+        }
+        dirtyGrid.markRect(x1, y1, x2 - x1, y2 - y1);
+    }
+#endif
+
     void Renderer::resetFramebufferClearSuppressionAdvice() {
         if constexpr (!pixelroot32::platforms::config::EnableDirtyRegions) {
             return;

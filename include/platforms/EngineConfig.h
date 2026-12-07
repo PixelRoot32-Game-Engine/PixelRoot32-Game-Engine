@@ -617,6 +617,16 @@ namespace pixelroot32::platforms::config {
     inline constexpr bool EnableStaticLayerSnapshot = false;
     #endif
 
+    #if PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
+
+    /** @brief Type-safe access to EnableScrollingLayerSnapshot configuration. */
+    inline constexpr bool EnableScrollingLayerSnapshot = true;
+    #else
+
+    /** @brief Type-safe access to EnableScrollingLayerSnapshot configuration. */
+    inline constexpr bool EnableScrollingLayerSnapshot = false;
+    #endif
+
     #if PIXELROOT32_ENABLE_SCENE_TRANSITIONS
 
     /** @brief Type-safe access to EnableSceneTransitions configuration. */

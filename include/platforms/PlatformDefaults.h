@@ -94,6 +94,27 @@
 #endif
 
 // -----------------------------------------------------------------------------
+// Scrolling layer snapshot (static background cache that survives a scroll)
+// -----------------------------------------------------------------------------
+// StaticLayerSnapshot caches the framebuffer and has to be invalidated on any
+// camera move. ScrollingLayerSnapshot caches the view plus a margin per axis, so
+// a pixel-scrolling room keeps its static background between redraws.
+//
+// Defaults to 0 for the same reason the snapshot above does, only more so: the
+// buffer is (view + 2 * margin) per axis, i.e. LARGER than a framebuffer. At
+// 128x128 with the recommended margin of 16 it is 25,600 B against 16,384 B, and
+// the classic ESP32 at 320x240 cannot allocate it at all -- there the
+// allocation fails and the scene keeps drawing every frame.
+//
+// This flag is feature INCLUSION only. Buffer sizes are decided where they are
+// reserved (Scene::init), never here: a build-wide size would tie every scene's
+// DRAM to one number. Games that never allocate one pay nothing either way --
+// with -ffunction-sections/--gc-sections the implementation links out entirely.
+#if !defined(PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT)
+#define PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT 0
+#endif
+
+// -----------------------------------------------------------------------------
 // Gameplay Framework Feature Defaults
 // -----------------------------------------------------------------------------
 // By default, the gameplay framework capabilities are disabled. No existing

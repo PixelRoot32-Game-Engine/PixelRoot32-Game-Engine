@@ -1,0 +1,258 @@
+/*
+ * Copyright (c) 2026 PixelRoot32
+ * Licensed under the MIT License
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "platforms/PlatformDefaults.h"
+
+#if PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
+#include <cstdlib>
+#include <memory>
+#endif
+
+#include "graphics/Renderer.h"
+
+namespace pixelroot32::graphics {
+
+/**
+ * @class ScrollingLayerSnapshot
+ * @brief Snapshot of a static background that survives a scrolling camera.
+ *
+ * `StaticLayerSnapshot` caches exactly one framebuffer and its contract says
+ * "invalidate it whenever the camera moves": it has no margin, so any scroll
+ * throws the whole cache away and the scene redraws every tile again. That
+ * makes it useless for the case it looks like it should solve -- a
+ * pixel-scrolling room whose background holds still in world space.
+ *
+ * This class caches a view PLUS a margin on each axis. The buffer represents
+ * the world rectangle `[origin - margin, origin + view + margin)`, one byte per
+ * pixel, in the same 8bpp logical format as the framebuffer. A frame whose
+ * camera delta stays inside that margin is a row copy out of the buffer instead
+ * of a full background redraw; a delta of exactly `margin + 1` triggers
+ * `recenter()`, which slides the buffer instead of recapturing it.
+ *
+ * ### What it costs, stated plainly
+ *
+ * `(viewWidth + 2 * marginX) * (viewHeight + 2 * marginY)` bytes of internal
+ * DRAM, reserved once in `Scene::init()`. At 128x128 with the recommended
+ * margin of 16 that is 25,600 B against the 16,384 B framebuffer. The ESP32
+ * classic at 320x240 cannot serve it at all: no contiguous block that size
+ * survives `Engine::init()`, so there `allocate...` returns false and the scene
+ * keeps drawing normally.
+ *
+ * ### Margins are explicit, and that is deliberate
+ *
+ * The margin is a parameter of the allocation, not a build flag and not a
+ * `constexpr` the engine fixes for every game. Build flags decide feature
+ * INCLUSION; buffer sizes are reserved where the size is known, exactly as the
+ * sibling caches do. `kRecommendedMargin` is the class's recommendation for a
+ * caller that has no better idea, and costs nothing if unused.
+ *
+ * ### One snapshot mechanism per scene
+ *
+ * This, `StaticLayerSnapshot` and `StaticTilemapLayerCache` all cache the same
+ * framebuffer and all suppress the same `beginFrame` clear. They are
+ * alternatives, never complements: two frame-sized buffers do not fit on the
+ * targets this engine runs on.
+ *
+ * ### Usage
+ *
+ * @code
+ * // Scene::init() -- never in the game loop.
+ * if (!scrolling_.allocateForRenderer(renderer, ScrollingLayerSnapshot::kRecommendedMargin,
+ *                                    ScrollingLayerSnapshot::kRecommendedMargin)) {
+ *     // Out of memory or unsupported driver: draw normally, every call below
+ *     // keeps reporting false.
+ * }
+ *
+ * // Per frame, after beginFrame(), before anything dynamic:
+ * const int camX = -renderer.getXOffset();
+ * const int camY = -renderer.getYOffset();
+ * if (!scrolling_.restore(renderer, camX, camY)) {
+ *     drawMyStaticLayers(renderer);
+ *     scrolling_.capture(renderer, camX, camY);
+ * }
+ * @endcode
+ *
+ * With the flag off every method is a no-op that returns false, so callers
+ * compile and behave exactly as they did before; `--gc-sections` drops the real
+ * implementation from the binary when nothing allocates one.
+ */
+class ScrollingLayerSnapshot {
+public:
+    /**
+     * @brief Margin the class recommends for a caller with no measured budget.
+     *
+     * 16 px of slack per axis costs 25,600 B at a 128x128 view, which is the
+     * board where the full buffer was measured to fit. Larger margins buy more
+     * frames between recaptures and cost linearly; a game that knows its camera
+     * speed can do better, and one that needs the last bytes should pass a
+     * smaller margin explicitly.
+     */
+    static constexpr uint16_t kRecommendedMargin = 16;
+
+    ScrollingLayerSnapshot() = default;
+
+    /** Releases the buffer and marks the snapshot invalid. */
+    void clear();
+
+    /**
+     * @brief Reserves the view plus its margin on each axis.
+     *
+     * Call from `Scene::init()`, never from the game loop. The buffer holds
+     * `(viewWidth + 2 * marginX) * (viewHeight + 2 * marginY)` bytes and
+     * describes the world rectangle centred on the first capture.
+     *
+     * A margin of 0 on ONE axis is legal and gives the horizontal- or
+     * vertical-only mode; 0 on BOTH axes is rejected, because then the buffer
+     * is the framebuffer and `StaticLayerSnapshot` already covers it. A negative
+     * margin is rejected. Each margin must also stay within half its axis: the
+     * cold capture is drawn in view-sized panels, which only tiles the buffer
+     * while `margin <= view / 2`.
+     *
+     * Re-allocating for the size already held keeps the buffer and only drops
+     * its contents, because handing memory back to the allocator mid-scene is
+     * the one failure a game cannot recover from on a fragmented heap. A
+     * different size takes the real reallocation path.
+     *
+     * @param viewWidth  Logical view width in pixels, must be > 0.
+     * @param viewHeight Logical view height in pixels, must be > 0.
+     * @param marginX    Horizontal slack in pixels; 0 <= marginX <= viewWidth / 2.
+     * @param marginY    Vertical slack in pixels; 0 <= marginY <= viewHeight / 2.
+     * @return false if the geometry is invalid or `std::malloc` failed. On
+     *         failure the object owns nothing and `isValid()` says so; the
+     *         caller then draws every frame as it did before.
+     */
+    [[nodiscard]] bool allocateForLogicalSize(int viewWidth, int viewHeight, int marginX,
+                                             int marginY);
+
+    /**
+     * @brief Same as allocateForLogicalSize(renderer logical size, margins).
+     * @param renderer Renderer whose logical view sizes the buffer.
+     * @param marginX  Horizontal slack in pixels.
+     * @param marginY  Vertical slack in pixels.
+     * @return false on invalid geometry or allocation failure.
+     */
+    [[nodiscard]] bool allocateForRenderer(const Renderer& renderer, int marginX,
+                                           int marginY);
+
+    /** Forces the next restore() to report "cold" so the caller redraws. */
+    void invalidate();
+
+    /** True when a capture() has happened and no invalidate() has since. */
+    [[nodiscard]] bool isValid() const;
+
+    /**
+     * @brief Bytes the last successful allocation reserved; 0 when none.
+     *
+     * Exposed because this buffer is a DRAM budget line on a target where the
+     * framebuffer itself is one, and a scene sizing it against measured headroom
+     * has to be able to state what it got. Not the byte count of a capture.
+     *
+     * @return Reserved byte count, or 0 when no buffer is held.
+     */
+    [[nodiscard]] std::size_t reservedByteCount() const;
+
+    /**
+     * @brief Captures the static layers for the view anchored at (cameraX, cameraY).
+     *
+     * Draws the buffer in view-sized panels, then leaves the VIEW on the
+     * framebuffer and marks it, so the caller can capture before drawing
+     * anything dynamic and needs no extra repair step. The incoming display
+     * offset is restored before returning.
+     *
+     * @param renderer Renderer that draws the static layers.
+     * @param cameraX  World X of the view's top-left corner.
+     * @param cameraY  World Y of the view's top-left corner.
+     * @return false when the snapshot is not allocated or the driver exposes no
+     *         8bpp framebuffer.
+     *
+     * @todo T3: real body. Declared and stubbed now so callers and the T2
+     *       surface are fixed; the panel-drawing callback parameter is added
+     *       with the implementation.
+     */
+    [[nodiscard]] bool capture(Renderer& renderer, int cameraX, int cameraY);
+
+    /**
+     * @brief True when restore() can serve this camera position.
+     *
+     * Requires a valid capture and a delta inside the margin on each axis; a
+     * delta of exactly `margin` is in range, `margin + 1` is not.
+     *
+     * @param cameraX World X of the view's top-left corner.
+     * @param cameraY World Y of the view's top-left corner.
+     * @return true when the snapped view sits inside the buffer.
+     */
+    [[nodiscard]] bool canRestore(int cameraX, int cameraY) const;
+
+    /**
+     * @brief Copies the view out of the buffer and marks what it repainted.
+     *
+     * @param renderer Renderer whose framebuffer receives the view.
+     * @param cameraX  World X of the view's top-left corner.
+     * @param cameraY  World Y of the view's top-left corner.
+     * @return false when there is no capture or the delta exceeds the margin,
+     *         which is the caller's signal to recenter or redraw and capture.
+     *
+     * @todo T4: real body.
+     */
+    [[nodiscard]] bool restore(Renderer& renderer, int cameraX, int cameraY);
+
+    /**
+     * @brief Slides the buffer by the camera delta and redraws the exposed strip.
+     *
+     * Valid while the delta stays within twice the margin; beyond that the
+     * exposed strip is as expensive as a capture, so the caller captures instead.
+     *
+     * @param renderer Renderer that redraws the exposed strip.
+     * @param cameraX  World X of the view's top-left corner.
+     * @param cameraY  World Y of the view's top-left corner.
+     * @return false when there is no capture or the delta is outside that domain.
+     *
+     * @todo T4: real body.
+     */
+    [[nodiscard]] bool recenter(Renderer& renderer, int cameraX, int cameraY);
+
+    /**
+     * @brief Tells the renderer it may skip its own clear this frame.
+     *
+     * Call from `Scene::adviseFramebufferBeforeBeginFrame`. Only advises
+     * suppression on frames restore() will cover the framebuffer itself; on a
+     * cold frame the clear must still happen. Harmless to skip -- the result is
+     * a redundant clear, not a wrong frame.
+     *
+     * @param renderer Renderer receiving the advice.
+     *
+     * @todo T4: advise only while a restore is pending.
+     */
+    void adviseFramebufferBeforeBeginFrame(Renderer& renderer) const;
+
+private:
+#if PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
+    /** std::malloc / std::free -- STYLE_GUIDE forbids operator new; avoid game-loop alloc. */
+    struct SnapshotBufferDeleter {
+        void operator()(uint8_t* p) const noexcept {
+            std::free(p);
+        }
+    };
+
+    std::unique_ptr<uint8_t, SnapshotBufferDeleter> snapshotBytes;
+    std::size_t snapshotByteCount = 0;
+    /// Buffer geometry, recorded at allocation for T3/T4: the row copy needs the
+    /// stride, the recentre needs the row count, and the view size cannot be
+    /// recovered from the stride without knowing how the margin was split. The
+    /// margins are stored as int because the public API takes int and a
+    /// validated margin is never negative -- no truncating conversion anywhere.
+    std::size_t bufferStride = 0;
+    std::size_t bufferRows = 0;
+    int bufferMarginX = 0;
+    int bufferMarginY = 0;
+    bool snapshotValid = false;
+#endif
+};
+
+}  // namespace pixelroot32::graphics

@@ -75,6 +75,14 @@ jobs:
       run: |
         pio test -e native_test_persistence --verbose
 
+    # native_test above compiles ScrollingLayerSnapshot with the flag off and
+    # runs its no-op branch, which is where the flag-off check lives. This step
+    # is the only place the flag-on assertions (allocation geometry and dirty
+    # marking) actually execute.
+    - name: Run Tests (scrolling layer snapshot enabled)
+      run: |
+        pio test -e native_test_scrolling_snapshot --verbose
+
     # Issue #273: the native SDL2 teardown suite initialises and quits SDL
     # itself, so it owns its process instead of sharing native_test's binary.
     # Headless by construction: the suite selects SDL's dummy drivers.
