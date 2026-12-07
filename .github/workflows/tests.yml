@@ -46,6 +46,13 @@ jobs:
       run: |
         pio test -e native_test --verbose
 
+    # Separate step for the same reason: the pixel counter is compiled out of
+    # native_test, which is what proves the flag-off build is unchanged. This
+    # env is the only place its decoded/written assertions run.
+    - name: Run Tests (pixel counter enabled)
+      run: |
+        pio test -e native_test_pixel_counter --verbose
+
     # Separate step, not appended to the one above, so a failure names which
     # configuration broke. The env above proves the gameplay flags stay
     # behavior-inert when off; this one is the only place their functional

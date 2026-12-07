@@ -556,6 +556,34 @@ void test_performance_60fps(void) {
 }
 ```
 
+### Pixel Counter (decoded vs written)
+
+`PIXELROOT32_ENABLE_PIXEL_COUNTER` (default `0`) compiles a counter into every
+blit family: 1bpp, 2bpp and 4bpp sprites, plus any tilemap tile. It answers one
+question before a hot loop is changed: how many source pixels the inner loop
+examined (`decoded`) versus how many reached the framebuffer (`written`). The
+gap is the work a span clamp (P6) or an interior run table (P7) would remove.
+
+```bash
+pio test -e native_test_pixel_counter
+```
+
+`native_test` keeps the flag off and is where the flag-off contract lives: the
+hooks expand to `(void)` at the call site, so the released blit loops and the
+binary are unchanged (no counter symbols). The `test_pixel_counter` suite lives
+outside `test/unit` because it can only pass with the flag on; it pins the
+semantics on a 32x32 harness:
+
+- a clipped sprite keeps decoding the columns it cannot write,
+- a row span table narrows what is decoded, not only what is written,
+- tilemap tiles are attributed to `PixelSource::Tilemap`, never to the sprite
+  families.
+
+The API is `graphics/PixelCounter.h`: `resetPixelCounts()`,
+`getPixelCounts(PixelSource)` and `getTotalPixelCounts()`. Reset once per
+measured frame; the counters are plain 32-bit adds and exist only in this
+debug configuration.
+
 ---
 
 ## Debugging Failed Tests

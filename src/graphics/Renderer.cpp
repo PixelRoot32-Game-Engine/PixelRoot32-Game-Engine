@@ -554,6 +554,10 @@ namespace pixelroot32::graphics {
     }
 
     void Renderer::drawSprite(const Sprite& sprite, int x, int y, Color color, bool flipX) {
+        drawSprite1bpp(sprite, x, y, color, flipX, PixelSource::Sprite1bpp);
+    }
+
+    void Renderer::drawSprite1bpp(const Sprite& sprite, int x, int y, Color color, bool flipX, PixelSource source) {
         if (sprite.data == nullptr || sprite.width == 0 || sprite.height == 0) {
             return;
         }
@@ -591,6 +595,8 @@ namespace pixelroot32::graphics {
                 continue;
             }
 
+            PR32_PIXEL_DECODED(source, sprite.width);
+
             if (fb8 && !flipX) {
                 uint8_t* dstRow = fb8 + logicalY * screenW;
                 uint16_t mask = firstColMask;
@@ -599,6 +605,7 @@ namespace pixelroot32::graphics {
                     const int lx = startX + col;
                     if (lx < 0 || lx >= screenW) continue;
                     dstRow[lx] = packedColor;
+                    PR32_PIXEL_WRITTEN(source);
                 }
             } else if (fb8) {
                 uint8_t* dstRow = fb8 + logicalY * screenW;
@@ -608,6 +615,7 @@ namespace pixelroot32::graphics {
                     const int lx = startX + (sprite.width - 1 - col);
                     if (lx < 0 || lx >= screenW) continue;
                     dstRow[lx] = packedColor;
+                    PR32_PIXEL_WRITTEN(source);
                 }
             } else {
                 // Fallback for surfaces without an 8bpp framebuffer (U8G2/SDL/mock).
@@ -628,6 +636,7 @@ namespace pixelroot32::graphics {
                     }
 
                     getDrawSurface().drawPixel(logicalX, logicalY, resolvedColor);
+                    PR32_PIXEL_WRITTEN(source);
                 }
             }
         }
@@ -667,7 +676,7 @@ namespace pixelroot32::graphics {
         drawSprite(sprite, x, y, 0, flipX);  // Default to slot 0
     }
 
-    void Renderer::drawSpriteInternal(const Sprite2bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUTParam) {
+    void Renderer::drawSpriteInternal(const Sprite2bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUTParam, PixelSource source) {
         if constexpr (pixelroot32::platforms::config::Enable2BppSprites) {
             const int screenW = logicalWidth;
             const int screenH = logicalHeight;
@@ -719,6 +728,9 @@ namespace pixelroot32::graphics {
                 // Fetch each source byte once per 4 pixels.
                 int cachedByteIdx = -1;
                 uint8_t bits = 0;
+                if (colEnd > colStart) {
+                    PR32_PIXEL_DECODED(source, static_cast<uint32_t>(colEnd - colStart));
+                }
                 for (int col = colStart; col < colEnd; ++col) {
                     const int byteIdx = col >> 2;
                     if (byteIdx != cachedByteIdx) {
@@ -737,6 +749,7 @@ namespace pixelroot32::graphics {
                     } else {
                         getDrawSurface().drawPixel(logicalX, logicalY, paletteLUT[val]);
                     }
+                    PR32_PIXEL_WRITTEN(source);
                 }
             }
             markDirtyLogicalRect(startX, startY, sprite.width, sprite.height);
@@ -780,7 +793,7 @@ namespace pixelroot32::graphics {
         drawSprite(sprite, x, y, 0, flipX);  // Default to slot 0
     }
 
-    void IRAM_ATTR Renderer::drawSpriteInternal(const Sprite4bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUTParam) {
+    void IRAM_ATTR Renderer::drawSpriteInternal(const Sprite4bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUTParam, PixelSource source) {
         if constexpr (pixelroot32::platforms::config::Enable4BppSprites) {
             const int screenW = logicalWidth;
             const int screenH = logicalHeight;
@@ -836,6 +849,10 @@ namespace pixelroot32::graphics {
                     if (colStart > colEnd) colEnd = colStart;  // empty row
                 }
 
+                if (colEnd > colStart) {
+                    PR32_PIXEL_DECODED(source, static_cast<uint32_t>(colEnd - colStart));
+                }
+
                 if (fb8 && !flipX) {
                     uint8_t* dstRow = fb8 + logicalY * screenW;
                     int col = colStart;
@@ -848,6 +865,7 @@ namespace pixelroot32::graphics {
                             const int lx = startX + col;
                             if (lx >= 0 && lx < screenW) {
                                 dstRow[lx] = packedLUT[val];
+                                PR32_PIXEL_WRITTEN(source);
                             }
                         }
                         ++col;
@@ -860,9 +878,11 @@ namespace pixelroot32::graphics {
                         const int lx1 = startX + col + 1;
                         if (v0 != 0 && lx0 >= 0 && lx0 < screenW) {
                             dstRow[lx0] = packedLUT[v0];
+                            PR32_PIXEL_WRITTEN(source);
                         }
                         if (v1 != 0 && lx1 >= 0 && lx1 < screenW) {
                             dstRow[lx1] = packedLUT[v1];
+                            PR32_PIXEL_WRITTEN(source);
                         }
                     }
                     if (col < colEnd) {
@@ -873,6 +893,7 @@ namespace pixelroot32::graphics {
                             const int lx = startX + col;
                             if (lx >= 0 && lx < screenW) {
                                 dstRow[lx] = packedLUT[val];
+                                PR32_PIXEL_WRITTEN(source);
                             }
                         }
                     }
@@ -886,6 +907,7 @@ namespace pixelroot32::graphics {
                         const int logicalX = startX + (sprite.width - 1 - col);
                         if (logicalX < 0 || logicalX >= screenW) continue;
                         dstRow[logicalX] = packedLUT[val];
+                        PR32_PIXEL_WRITTEN(source);
                     }
                 } else {
                     for (int col = colStart; col < colEnd; ++col) {
@@ -899,6 +921,7 @@ namespace pixelroot32::graphics {
                         if (logicalX < 0 || logicalX >= screenW) continue;
 
                         getDrawSurface().drawPixel(logicalX, logicalY, paletteLUT[val]);
+                        PR32_PIXEL_WRITTEN(source);
                     }
                 }
             }
@@ -956,6 +979,8 @@ namespace pixelroot32::graphics {
 
             const uint16_t bits = sprite.data[srcRow];
 
+            PR32_PIXEL_DECODED(PixelSource::Sprite1bpp, static_cast<uint32_t>(dstWidth));
+
             for (int dstCol = 0; dstCol < dstWidth; ++dstCol) {
                 int srcCol = (dstCol * sprite.width) / dstWidth;
                 if (srcCol >= sprite.width) srcCol = sprite.width - 1;
@@ -977,6 +1002,7 @@ namespace pixelroot32::graphics {
                 }
 
                 getDrawSurface().drawPixel(logicalX, logicalY, resolvedColor);
+                PR32_PIXEL_WRITTEN(PixelSource::Sprite1bpp);
             }
         }
         markDirtyLogicalRect(startX, startY, dstWidth, dstHeight);
@@ -1059,7 +1085,7 @@ namespace pixelroot32::graphics {
                     }
                 }
 
-                drawSprite(map.tiles[index], baseX, baseY, color, false);
+                drawSprite1bpp(map.tiles[index], baseX, baseY, color, false, PixelSource::Tilemap);
             }
         }
 
@@ -1153,7 +1179,7 @@ namespace pixelroot32::graphics {
                 }
 
                 // Use original path - drawSpriteInternal handles custom palettes correctly
-                drawSpriteInternal(tile, baseX, baseY, cachedLUT, false);
+                drawSpriteInternal(tile, baseX, baseY, cachedLUT, false, nullptr, PixelSource::Tilemap);
             }
         }
 
@@ -1249,7 +1275,7 @@ namespace pixelroot32::graphics {
                     }
 
                     // Use drawSpriteInternal - handles custom palettes correctly
-                    drawSpriteInternal(tile, baseX, baseY, cachedLUT, false);
+                    drawSpriteInternal(tile, baseX, baseY, cachedLUT, false, nullptr, PixelSource::Tilemap);
                 }
             }
 
@@ -1429,7 +1455,7 @@ namespace pixelroot32::graphics {
                         lastBackgroundPalettePtr = palettePtr;
                     }
 
-                    drawSpriteInternal(tile, drawX, drawY, cachedLUT, false, packedCachedLUT4bpp);
+                    drawSpriteInternal(tile, drawX, drawY, cachedLUT, false, packedCachedLUT4bpp, PixelSource::Tilemap);
                 }
 
                 if constexpr (std::is_same_v<TileT, Sprite2bpp>) {
@@ -1454,11 +1480,11 @@ namespace pixelroot32::graphics {
                         lastBackgroundPalettePtr = palettePtr;
                     }
 
-                    drawSpriteInternal(tile, drawX, drawY, cachedLUT, false, packedCachedLUT2bpp);
+                    drawSpriteInternal(tile, drawX, drawY, cachedLUT, false, packedCachedLUT2bpp, PixelSource::Tilemap);
                 }
 
                 if constexpr (std::is_same_v<TileT, Sprite>) {
-                    drawSprite(tile, drawX, drawY, color, false);
+                    drawSprite1bpp(tile, drawX, drawY, color, false, PixelSource::Tilemap);
                 }
             }
         }
