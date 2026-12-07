@@ -145,6 +145,24 @@
 #define PIXELROOT32_ENABLE_DIRTY_REGIONS 0
 #endif
 
+/**
+ *  Partial present (row bands) on top of the dirty grid.
+ *
+ *  When on and `PIXELROOT32_ENABLE_DIRTY_REGIONS` is also on, `Renderer`
+ *  presents only the rows the frame touched instead of the whole window. The
+ *  panel's SPI transfer is what caps the frame rate on the boards measured
+ *  (83-98% of a frame), and a typical game frame touches 4-25% of the height,
+ *  so this is the only change that raises the ceiling instead of trimming CPU.
+ *
+ *  Off by default: a cell is only sent when the frame marked it, so a scene that
+ *  writes to the framebuffer outside the renderer (or a driver without row
+ *  addressing) needs the full-frame path. Turn it on per game once its scenes
+ *  draw through the renderer.
+ */
+#ifndef PIXELROOT32_ENABLE_PARTIAL_PRESENT
+#define PIXELROOT32_ENABLE_PARTIAL_PRESENT 0
+#endif
+
 /** @brief When `1` and `PIXELROOT32_DEBUG_MODE` is defined, `Renderer::beginFrame` may log dirty-region stats (serial cost). */
 #ifndef PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING
 #define PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING 0
@@ -506,6 +524,16 @@ namespace pixelroot32::platforms::config {
     inline constexpr bool EnableProfiling = false;
     #endif
 
+    #if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+
+    /** @brief Type-safe access to EnableRenderTelemetry configuration. */
+    inline constexpr bool EnableRenderTelemetry = true;
+    #else
+
+    /** @brief Type-safe access to EnableRenderTelemetry configuration. */
+    inline constexpr bool EnableRenderTelemetry = false;
+    #endif
+
     #if PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING && defined(PIXELROOT32_DEBUG_MODE)
 
     /** @brief Type-safe access to EnableDirtyRegionProfiling configuration. */
@@ -605,6 +633,16 @@ namespace pixelroot32::platforms::config {
 
     /** @brief Type-safe access to EnableDirtyRegions configuration. */
     inline constexpr bool EnableDirtyRegions = false;
+    #endif
+
+    #if PIXELROOT32_ENABLE_PARTIAL_PRESENT
+
+    /** @brief Type-safe access to EnablePartialPresent configuration. */
+    inline constexpr bool EnablePartialPresent = true;
+    #else
+
+    /** @brief Type-safe access to EnablePartialPresent configuration. */
+    inline constexpr bool EnablePartialPresent = false;
     #endif
 
     #if PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT

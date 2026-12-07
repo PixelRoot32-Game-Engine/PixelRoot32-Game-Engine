@@ -56,6 +56,8 @@ Every entry point degrades to "unavailable" rather than failing: no buffer, a fa
 
 > **Correctness note:** `beginFrame()` sometimes clears the *entire* framebuffer — when the dirty grid is fully dirty, or when nothing moved on the previous frame. A per-cell restore after that would leave the static layers black outside the dirtied cells, so `Renderer` records whether its clear was selective and the snapshot falls back to a full copy when it was not.
 
+> **Scene-switch note:** a selective restore is only sound when the frame continues the previous frame. A scene switch breaks that — the previous frame's dirty marks belong to a different scene — so `Engine` tracks a scene generation and forces a full redraw on the first frame after `setCurrentScene()`/`pushScene()`/`popScene()`. That makes `beginFrame()` take its full-clear path, the warm snapshot restore copy the whole buffer, and `presentPartial()` send the whole frame. Steady-state frames leave the generation unchanged and keep banding, so a warm snapshot frame that only moves a dynamic actor still presents in bands. This is what lets a game use `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and a `StaticLayerSnapshot` without redrawing its static layer manually on scene entry.
+
 Reference consumer: [`graphics/iso_dungeon`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/iso_dungeon) in PixelRoot32-Demo-Projects.
 
 ## Key Concepts
@@ -169,9 +171,13 @@ The Dirty Region System provides selective framebuffer clearing to reduce unnece
 
 - **Debug overlay** (`setDebugDirtyCellOverlay`): Visualizes dirty cells on screen for debugging. Requires `PIXELROOT32_DEBUG_MODE=1`.
 
-- **Compile flag**: `PIXELROOT32_ENABLE_DIRTY_REGIONS` (default: disabled). RAM cost: `2 × ceil(cols × rows / 8)` bytes — 60 bytes for 120×120, 226 bytes for 240×240.
+- **Compile flag**: `PIXELROOT32_ENABLE_DIRTY_REGIONS` (default: disabled). RAM cost: both buffers together, with each cell row padded to a whole byte — 60 bytes for 120×120, 240 for 240×240, 300 for 320×240.
 
 > **Tip:** Use `LayerType::Static` for backgrounds that don't change—avoids unnecessary dirty cell marking.
+
+### Partial Present
+
+`PIXELROOT32_ENABLE_PARTIAL_PRESENT` (default `0`) sends only the rows the frame touched. `Renderer::presentPartial()` builds at most 8 row bands (`PresentBands::kMaxBands`) from the union of the current frame's marks and the previous frame's, then the driver opens one address window per band. It falls back to a full frame when the bands cover `kFullFrameThreshold` (0.75) or more of the frame height, when the grid is fully dirty, or when nothing was marked, and it is refused on any frame that drew a `LayerType::Static` tilemap layer. It requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1` (otherwise it is a silent no-op), needs a row-addressable driver (`TFT_eSPI_Drawer`), and adds no RAM.
 
 ### Tile Attribute System
 

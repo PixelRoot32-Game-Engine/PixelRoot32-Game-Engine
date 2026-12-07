@@ -9,10 +9,12 @@
  * This file remains licensed under the MIT License.
  */
 #include "graphics/Renderer.h"
+#include "graphics/PresentBands.h"
 #include "graphics/FontManager.h"
 #include "graphics/TileAnimation.h"
 #include "drivers/esp32/TFT_eSPI_Drawer.h"
 #include "core/Log.h"
+#include "core/RenderTelemetry.h"
 #include <stdarg.h>
 #include <algorithm>
 #include <cmath>
@@ -109,6 +111,12 @@ namespace pixelroot32::graphics {
         }
         if (dirtyGrid.getCols() == 0 && logicalWidth > 0 && logicalHeight > 0) {
             (void)dirtyGrid.init(logicalWidth, logicalHeight);
+        }
+    }
+
+    void Renderer::noteLayerDrawn(LayerType layerType) {
+        if (layerType == LayerType::Static) {
+            staticLayerDrawnThisFrame_ = true;
         }
     }
 
@@ -250,10 +258,28 @@ namespace pixelroot32::graphics {
         // Whatever path this frame takes below, assume it wipes everything until
         // proven otherwise. Only the two selective outcomes set this true.
         selectiveRestoreValidThisFrame_ = false;
+        staticLayerDrawnThisFrame_ = false;
+
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+        // Times the clear (or selective restore) on its own, so a harness can
+        // subtract it from Engine's draw() figure and see what drawing really
+        // cost. The counts are read before the clear for the same reason the
+        // dirty-region profiler reads them there: they describe the previous
+        // frame's marks, which is the coverage this clear had to undo.
+        const uint32_t telemetryClearStart = pixelroot32::platforms::config::profilerMicros();
+        auto noteClearEnd = [telemetryClearStart](uint32_t marked, uint32_t total) {
+            pixelroot32::core::telemetry::noteDirty(marked, total);
+            pixelroot32::core::telemetry::noteClear(static_cast<uint32_t>(
+                pixelroot32::platforms::config::profilerMicros() - telemetryClearStart));
+        };
+#endif
 
         if constexpr (!pixelroot32::platforms::config::EnableDirtyRegions) {
             suppressFramebufferClearBeforeStaticMemcpy_ = false;
             getDrawSurface().clearBuffer();
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+            noteClearEnd(0, 0);  // No grid exists on this path, so no coverage.
+#endif
             return;
         }
 
@@ -263,11 +289,19 @@ namespace pixelroot32::graphics {
         if (!haveFb8) {
             suppressFramebufferClearBeforeStaticMemcpy_ = false;
             getDrawSurface().clearBuffer();
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+            noteClearEnd(0, 0);  // Non-8bpp surface (native/SDL2): no grid either.
+#endif
             return;
         }
 
         ensureDirtyGridSized();
         dirtyGrid.swapAndClear();
+
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+        const uint32_t telemetryMarkedCells = dirtyGrid.countPrevMarkedCells();
+        const uint32_t telemetryTotalCells = dirtyGrid.totalCellCount();
+#endif
 #if PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING && defined(PIXELROOT32_DEBUG_MODE)
         {
             const uint32_t total = dirtyGrid.totalCellCount();
@@ -305,6 +339,10 @@ namespace pixelroot32::graphics {
             // static layers black outside prev-dirty. selectiveRestoreValidThisFrame_
             // stays false so StaticLayerSnapshot falls back to a full copy.
         }
+
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+        noteClearEnd(telemetryMarkedCells, telemetryTotalCells);
+#endif
     }
 
     void Renderer::endFrame() {
@@ -317,7 +355,40 @@ namespace pixelroot32::graphics {
         // for this frame's prev-buffer dirty marks.
         prevXOffset_ = xOffset;
         prevYOffset_ = yOffset;
+
+        if (presentPartial()) {
+            return;
+        }
         getDrawSurface().sendBuffer();
+    }
+
+    bool Renderer::presentPartial() {
+#if PIXELROOT32_ENABLE_PARTIAL_PRESENT
+        if constexpr (pixelroot32::platforms::config::EnablePartialPresent) {
+            // Only when everything outside the bands is provably still on the
+            // panel: a selective clear or a selective restore leaves the rest
+            // of the framebuffer untouched, while a full clearBuffer() makes
+            // the whole frame new.
+            //
+            // A frame that drew a `LayerType::Static` layer is refused too. Such
+            // a layer assumes it covers its cells and paints them without
+            // marking the grid, so when its image changes - the camera moved and
+            // the static-layer cache rebuilt, a tilemap was swapped, a stepped
+            // animation of it advanced - the rows it rewrote are in neither curr
+            // nor prev. Banding those rows would leave the previous image on the
+            // panel until something dynamic happened to mark over it. The
+            // static-layer cache's memcpy of an unchanged snapshot is the one
+            // case that is safe, and it does not go through drawTileMap().
+            if (selectiveRestoreValidThisFrame_ && !staticLayerDrawnThisFrame_) {
+                PresentBands bands;
+                if (buildPresentBands(dirtyGrid, getLogicalHeight(), bands)) {
+                    getDrawSurface().presentBands(bands.spans, bands.count);
+                    return true;
+                }
+            }
+        }
+#endif
+        return false;
     }
 
     void Renderer::drawText(std::string_view text, int16_t x, int16_t y, Color color, uint8_t size) {
@@ -939,6 +1010,7 @@ namespace pixelroot32::graphics {
                                  int originY,
                                  Color color,
                                  LayerType layerType) {
+        noteLayerDrawn(layerType);
         if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
             map.tileWidth == 0 || map.tileHeight == 0 ||
@@ -1003,6 +1075,7 @@ namespace pixelroot32::graphics {
     }
 
     void Renderer::drawTileMap(const TileMap2bpp& map, int originX, int originY, LayerType layerType) {
+        noteLayerDrawn(layerType);
         if constexpr (pixelroot32::platforms::config::Enable2BppSprites) {
         if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
@@ -1098,6 +1171,7 @@ namespace pixelroot32::graphics {
     }
 
     void Renderer::drawTileMap(const TileMap4bpp& map, int originX, int originY, LayerType layerType) {
+        noteLayerDrawn(layerType);
         if constexpr (pixelroot32::platforms::config::Enable4BppSprites) {
             if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
@@ -1200,6 +1274,7 @@ namespace pixelroot32::graphics {
                                              LayerType layerType,
                                              const pixelroot32::math::ProjectionSpec& projection,
                                              Color color) {
+        noteLayerDrawn(layerType);
         if (map.indices == nullptr || map.tiles == nullptr ||
             map.width == 0 || map.height == 0 ||
             map.tileWidth == 0 || map.tileHeight == 0 ||
