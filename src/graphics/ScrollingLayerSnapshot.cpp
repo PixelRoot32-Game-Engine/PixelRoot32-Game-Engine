@@ -172,6 +172,61 @@ bool ScrollingLayerSnapshot::usable(Renderer& renderer) const {
     return viewW == static_cast<std::size_t>(renderer.getLogicalWidth()) &&
            viewH == static_cast<std::size_t>(renderer.getLogicalHeight());
 }
+
+void ScrollingLayerSnapshot::drawWorldRectIntoBuffer(Renderer& renderer,
+                                                     const ScrollingLayerDrawContext& ctx,
+                                                     int worldX, int worldY, int width,
+                                                     int height, int bufferX, int bufferY) {
+    uint8_t* fb8 = renderer.getDrawSurface().getSpriteBuffer();
+    const int viewW = renderer.getLogicalWidth();
+    const int viewH = renderer.getLogicalHeight();
+    const std::size_t frameBytes =
+        static_cast<std::size_t>(viewW) * static_cast<std::size_t>(viewH);
+
+    // One callback draw covers exactly one view, and the rectangle is wider or
+    // taller than that whenever a margin is non-zero, so it tiles.
+    const int panelsX = (width + viewW - 1) / viewW;
+    const int panelsY = (height + viewH - 1) / viewH;
+
+    for (int py = 0; py < panelsY; ++py) {
+        for (int px = 0; px < panelsX; ++px) {
+            const int panelWorldX = worldX + px * viewW;
+            const int panelWorldY = worldY + py * viewH;
+            renderer.setDisplayOffset(-panelWorldX, -panelWorldY);
+
+            // Clear before every panel. A background that does not cover the
+            // whole view would otherwise carry the previous panel's leftovers
+            // into this one, and the buffer would hold something no frame ever
+            // showed. Zero is the engine's own clear value for the 8bpp buffer.
+            std::memset(fb8, 0, frameBytes);
+            ctx.drawStaticLayers(ctx.user, renderer);
+
+            // Copy this panel's intersection with the rectangle. The last panel
+            // on an axis is usually partial, which is why the size is clamped.
+            const int copyW = std::min(viewW, width - px * viewW);
+            const int copyH = std::min(viewH, height - py * viewH);
+            uint8_t* dst = snapshotBytes.get() +
+                           static_cast<std::size_t>(bufferY + py * viewH) * bufferStride +
+                           static_cast<std::size_t>(bufferX + px * viewW);
+            for (int row = 0; row < copyH; ++row) {
+                std::memcpy(dst + static_cast<std::size_t>(row) * bufferStride,
+                            fb8 + static_cast<std::size_t>(row) * viewW,
+                            static_cast<std::size_t>(copyW));
+            }
+        }
+    }
+}
+
+void ScrollingLayerSnapshot::copyViewToFramebuffer(uint8_t* fb8, int viewW, int viewH) const {
+    const uint8_t* src = snapshotBytes.get() +
+                         static_cast<std::size_t>(bufferMarginY) * bufferStride +
+                         static_cast<std::size_t>(bufferMarginX);
+    for (int row = 0; row < viewH; ++row) {
+        std::memcpy(fb8 + static_cast<std::size_t>(row) * viewW,
+                    src + static_cast<std::size_t>(row) * bufferStride,
+                    static_cast<std::size_t>(viewW));
+    }
+}
 #endif
 
 bool ScrollingLayerSnapshot::capture(Renderer& renderer, int cameraX, int cameraY,
@@ -198,58 +253,19 @@ bool ScrollingLayerSnapshot::capture(Renderer& renderer, int cameraX, int camera
     const int originX = cameraX - bufferMarginX;
     const int originY = cameraY - bufferMarginY;
 
-    // With margin <= view / 2 each axis needs at most two view-sized panels to
-    // cover the buffer; a margin of 0 needs exactly one.
-    const int panelsX = (sw + viewW - 1) / viewW;
-    const int panelsY = (sh + viewH - 1) / viewH;
-
     const int savedOffsetX = renderer.getXOffset();
     const int savedOffsetY = renderer.getYOffset();
-    const std::size_t frameBytes = static_cast<std::size_t>(viewW) * static_cast<std::size_t>(viewH);
 
-    for (int py = 0; py < panelsY; ++py) {
-        for (int px = 0; px < panelsX; ++px) {
-            const int panelX = originX + px * viewW;
-            const int panelY = originY + py * viewH;
-            renderer.setDisplayOffset(-panelX, -panelY);
-
-            // Clear before every panel. A background that does not cover the
-            // whole view would otherwise carry the previous panel's leftovers
-            // into this one, and the buffer would hold something no frame ever
-            // showed. Zero is the engine's own clear value for the 8bpp buffer.
-            std::memset(fb8, 0, frameBytes);
-            ctx.drawStaticLayers(ctx.user, renderer);
-
-            // Copy this panel's intersection with the buffer. The last panel on
-            // an axis is usually partial, which is why the size is clamped.
-            const int copyW = std::min(viewW, sw - px * viewW);
-            const int copyH = std::min(viewH, sh - py * viewH);
-            uint8_t* dst = snapshotBytes.get() +
-                           static_cast<std::size_t>(py * viewH) * bufferStride +
-                           static_cast<std::size_t>(px * viewW);
-            for (int row = 0; row < copyH; ++row) {
-                std::memcpy(dst + static_cast<std::size_t>(row) * bufferStride,
-                            fb8 + static_cast<std::size_t>(row) * viewW,
-                            static_cast<std::size_t>(copyW));
-            }
-        }
-    }
+    drawWorldRectIntoBuffer(renderer, ctx, originX, originY, sw, sh, 0, 0);
 
     // The caller's offset is part of its contract with the renderer; the panel
     // offsets above are an implementation detail it must never observe.
     renderer.setDisplayOffset(savedOffsetX, savedOffsetY);
 
-    // Leave the view on the framebuffer. The buffer ends holding the last panel,
+    // Leave the view on the framebuffer: the buffer ends holding the last panel,
     // not the frame, and the caller captures before drawing its dynamic actors
     // and then continues drawing on top of what is there.
-    const uint8_t* viewSrc = snapshotBytes.get() +
-                             static_cast<std::size_t>(bufferMarginY) * bufferStride +
-                             static_cast<std::size_t>(bufferMarginX);
-    for (int row = 0; row < viewH; ++row) {
-        std::memcpy(fb8 + static_cast<std::size_t>(row) * viewW,
-                    viewSrc + static_cast<std::size_t>(row) * bufferStride,
-                    static_cast<std::size_t>(viewW));
-    }
+    copyViewToFramebuffer(fb8, viewW, viewH);
     // Captured bytes bypass every draw path, so the present would skip them.
     renderer.markScrollingSnapshotRect(0, 0, viewW, viewH);
 
@@ -320,30 +336,121 @@ bool ScrollingLayerSnapshot::restore(Renderer& renderer, int cameraX, int camera
 #endif
 }
 
-bool ScrollingLayerSnapshot::recenter(Renderer& renderer, int cameraX, int cameraY) {
+bool ScrollingLayerSnapshot::recenter(Renderer& renderer, int cameraX, int cameraY,
+                                      const ScrollingLayerDrawContext& ctx) {
 #if !PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
     (void)renderer;
     (void)cameraX;
     (void)cameraY;
+    (void)ctx;
     return false;
 #else
-    // TODO(T4): slide the overlap inside the buffer, redraw the exposed strip,
-    // leave the view on the framebuffer, mark it and restore the display offset.
-    (void)renderer;
-    (void)cameraX;
-    (void)cameraY;
-    return false;
+    if (!captured || !snapshotBytes) {
+        return false;
+    }
+    const int dx = cameraX - captureCameraX;
+    const int dy = cameraY - captureCameraY;
+    const int absDx = dx < 0 ? -dx : dx;
+    const int absDy = dy < 0 ? -dy : dy;
+
+    // Inside the margin restore() already covers it; beyond twice the margin the
+    // exposed strip costs as much as a capture. Both are the caller's other
+    // branch, not a failure of this one.
+    if (absDx <= bufferMarginX && absDy <= bufferMarginY) {
+        return false;
+    }
+    if (absDx > 2 * bufferMarginX || absDy > 2 * bufferMarginY) {
+        return false;
+    }
+    if (ctx.drawStaticLayers == nullptr || !usable(renderer)) {
+        return false;
+    }
+
+    uint8_t* fb8 = renderer.getDrawSurface().getSpriteBuffer();
+    const int viewW = renderer.getLogicalWidth();
+    const int viewH = renderer.getLogicalHeight();
+    const int sw = static_cast<int>(bufferStride);
+    const int sh = static_cast<int>(bufferRows);
+    uint8_t* buf = snapshotBytes.get();
+
+    // 1. Horizontal slide: each row keeps its overlapping columns. memmove, never
+    // memcpy -- source and destination overlap, and the direction is what makes
+    // a wrong copy silent corruption instead of a crash.
+    if (dx != 0) {
+        const int overlapCols = sw - absDx;
+        for (int row = 0; row < sh; ++row) {
+            uint8_t* rowStart = buf + static_cast<std::size_t>(row) * bufferStride;
+            if (dx > 0) {
+                std::memmove(rowStart, rowStart + dx,
+                             static_cast<std::size_t>(overlapCols));
+            } else {
+                std::memmove(rowStart + static_cast<std::size_t>(-dx), rowStart,
+                             static_cast<std::size_t>(overlapCols));
+            }
+        }
+    }
+
+    // 2. Vertical slide: whole rows, after every row is self-consistent again.
+    if (dy != 0) {
+        const int overlapRows = sh - absDy;
+        const std::size_t blockBytes =
+            static_cast<std::size_t>(overlapRows) * bufferStride;
+        if (dy > 0) {
+            std::memmove(buf, buf + static_cast<std::size_t>(dy) * bufferStride, blockBytes);
+        } else {
+            std::memmove(buf + static_cast<std::size_t>(-dy) * bufferStride, buf, blockBytes);
+        }
+    }
+
+    // 3. Redraw the whole exposed strip, not just the part the view needs. The
+    //    new margin IS those outer columns and rows, and the next restore() reads
+    //    them; a narrower redraw would hand back stale bytes no frame ever had.
+    const int savedOffsetX = renderer.getXOffset();
+    const int savedOffsetY = renderer.getYOffset();
+    const int originX = cameraX - bufferMarginX;
+    const int originY = cameraY - bufferMarginY;
+
+    if (dx != 0) {
+        const int cols = absDx;
+        const int bufferCol = dx > 0 ? sw - cols : 0;
+        const int worldX = dx > 0 ? cameraX + viewW + bufferMarginX - cols
+                                  : cameraX - bufferMarginX;
+        drawWorldRectIntoBuffer(renderer, ctx, worldX, originY, cols, sh, bufferCol, 0);
+    }
+    if (dy != 0) {
+        const int rows = absDy;
+        const int bufferRow = dy > 0 ? sh - rows : 0;
+        const int worldY = dy > 0 ? cameraY + viewH + bufferMarginY - rows
+                                  : cameraY - bufferMarginY;
+        drawWorldRectIntoBuffer(renderer, ctx, originX, worldY, sw, rows, 0, bufferRow);
+    }
+
+    renderer.setDisplayOffset(savedOffsetX, savedOffsetY);
+
+    // Same closing contract as capture(): the view is on the framebuffer and
+    // declared dirty, so the caller can carry on drawing its dynamic actors.
+    copyViewToFramebuffer(fb8, viewW, viewH);
+    renderer.markScrollingSnapshotRect(0, 0, viewW, viewH);
+
+    captureCameraX = cameraX;
+    captureCameraY = cameraY;
+    return true;
 #endif
 }
 
-void ScrollingLayerSnapshot::adviseFramebufferBeforeBeginFrame(Renderer& renderer) const {
+void ScrollingLayerSnapshot::adviseFramebufferBeforeBeginFrame(Renderer& renderer, int cameraX,
+                                                               int cameraY) const {
 #if !PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
     (void)renderer;
+    (void)cameraX;
+    (void)cameraY;
 #else
-    // TODO(T4): advise suppression only on frames restore() will cover the
-    // framebuffer itself. Silently skipping it costs a redundant clear, never a
-    // wrong frame, so a no-op is the safe placeholder.
-    (void)renderer;
+    // Suppress the clear only on frames restore() will cover the whole view,
+    // which is canRestore() plus a usable renderer: a size or driver mismatch
+    // would make restore() refuse and leave the frame stale if the clear had
+    // been skipped. Same public path as StaticLayerSnapshot's advice.
+    renderer.accumulateFramebufferClearSuppressionAdvice(canRestore(cameraX, cameraY) &&
+                                                         usable(renderer));
 #endif
 }
 

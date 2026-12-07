@@ -8,10 +8,11 @@
  * scene can scroll for up to `margin` pixels before anything has to be redrawn.
  *
  * This suite covers the T2 surface (flag, allocation geometry, public
- * dirty-mark entry) and the T3 bodies: capture() fills the buffer by drawing
- * view-sized panels and leaves the captured view on the framebuffer, restore()
- * row-copies it back for any camera delta inside the margin. recenter() and the
- * advice hook are still T4 stubs and say so.
+ * dirty-mark entry), the T3 bodies (capture fills the buffer by drawing
+ * view-sized panels and leaves the captured view on the framebuffer; restore
+ * row-copies it back for any delta inside the margin) and the T4 bodies
+ * (recenter slides the buffer and redraws the exposed strip; the advice hook
+ * suppresses the clear only on frames restore covers).
  *
  * Everything is observed through public API only: return values, the reserved
  * byte count a scene budgets against, the framebuffer bytes themselves compared
@@ -240,6 +241,88 @@ struct SmallHarness {
     }
 };
 
+/// Margin used by the recentre cases: 16 px of slack on a 32x32 view makes a
+/// 64x64 buffer, so `2 * margin` still fits the domain and both strips stay
+/// inside it.
+constexpr int kRecenterMargin = 16;
+
+/// Captures at (camX, camY), then recentres by (dx, dy) with a caller offset in
+/// place so the test can see whether recentre put it back.
+void captureThenRecenter(ScrollingLayerSnapshot& snapshot, Renderer& renderer, int camX,
+                         int camY, int dx, int dy) {
+    TEST_ASSERT_TRUE(snapshot.allocateForRenderer(renderer, kRecenterMargin, kRecenterMargin));
+    TEST_ASSERT_TRUE(snapshot.capture(renderer, camX, camY,
+                                      ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    // A frame boundary between capture and recentre, like a real loop.
+    renderer.beginFrame();
+
+    // The caller's own offset is set between the calls; recentre must return it.
+    renderer.setDisplayOffset(-4711, 1234);
+    std::memset(gFrameBuffer, kSurvivor, sizeof(gFrameBuffer));
+    TEST_ASSERT_TRUE_MESSAGE(
+        snapshot.recenter(renderer, camX + dx, camY + dy,
+                          ScrollingLayerDrawContext{nullptr, &drawWorldPattern}),
+        "recenter must accept a delta inside twice the margin");
+}
+
+/// Full recentre round trip for one delta: parity after recentre, the caller's
+/// offset preserved, and restore() usable at the new anchor.
+void checkRecenterParity(int dx, int dy) {
+    Harness h;
+    Oracle oracle;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 61;
+    const int camY = 93;
+
+    captureThenRecenter(snapshot, *h.renderer, camX, camY, dx, dy);
+
+    drawReference(oracle, camX + dx, camY + dy);
+    assertFrameEquals(oracle.framebuffer,
+                      "recenter must leave the recentred view on the framebuffer");
+    TEST_ASSERT_EQUAL_INT(-4711, h.renderer->getXOffset());
+    TEST_ASSERT_EQUAL_INT(1234, h.renderer->getYOffset());
+
+    // The new anchor is live: restore() at the new camera is a plain row copy.
+    TEST_ASSERT_TRUE(snapshot.canRestore(camX + dx, camY + dy));
+    h.renderer->beginFrame();
+    std::memset(gFrameBuffer, kSurvivor, sizeof(gFrameBuffer));
+    TEST_ASSERT_TRUE(snapshot.restore(*h.renderer, camX + dx, camY + dy));
+    assertFrameEquals(oracle.framebuffer, "restore after recenter must match the reference");
+}
+
+/// FNV-1a over a byte range: the probe suite's way of fingerprinting the stored
+/// buffer without reading it (see bufferFingerprint).
+uint64_t fnv1aHash(const uint8_t* data, std::size_t bytes) {
+    uint64_t hash = 1469598103934665603ull;
+    for (std::size_t i = 0; i < bytes; ++i) {
+        hash ^= data[i];
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+/// Fingerprints the whole buffer through restore(): its four margin corners
+/// cover all Sw x Sh buffer pixels, so the hash stands in for reading the
+/// private bytes. Returns 0 when any of the four restores refuses.
+uint64_t bufferFingerprint(ScrollingLayerSnapshot& snapshot, Renderer& renderer, int camX,
+                           int camY) {
+    const int offsets[4][2] = {{-kRecenterMargin, -kRecenterMargin},
+                               {kRecenterMargin, -kRecenterMargin},
+                               {-kRecenterMargin, kRecenterMargin},
+                               {kRecenterMargin, kRecenterMargin}};
+    uint64_t accumulator = 0;
+    for (int i = 0; i < 4; ++i) {
+        std::memset(gFrameBuffer, kSurvivor, sizeof(gFrameBuffer));
+        if (!snapshot.restore(renderer, camX + offsets[i][0], camY + offsets[i][1])) {
+            return 0;
+        }
+        accumulator ^=
+            fnv1aHash(gFrameBuffer, sizeof(gFrameBuffer)) +
+            (static_cast<uint64_t>(i) + 1u) * 0x9E3779B97F4A7C15ull;
+    }
+    return accumulator;
+}
+
 #endif  // PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
 
 }  // namespace
@@ -417,26 +500,33 @@ void test_allocate_for_renderer_uses_logical_view(void) {
     TEST_ASSERT_FALSE(snapshot.isValid());
 }
 
-/// T3 made capture() and restore() real. recenter() and the advice hook are
-/// still T4 stubs, and no capture means no restore -- both halves pinned here.
-void test_recenter_and_advise_remain_stubs(void) {
+/// A snapshot with no capture is inert: no restore, no recentre, no advice. The
+/// capture is the only thing that makes this cache do anything.
+void test_no_capture_means_no_restore_no_recenter_no_advice(void) {
     Harness h;
     ScrollingLayerSnapshot snapshot;
 
-    // Allocated but never captured: nothing may claim to be restorable.
+    // Allocated but never captured: nothing may claim to be restorable or worth
+    // recentring, and the advice must still let the frame clear.
     TEST_ASSERT_TRUE(snapshot.allocateForRenderer(*h.renderer, 16, 16));
     TEST_ASSERT_FALSE(snapshot.isValid());
     TEST_ASSERT_FALSE(snapshot.canRestore(0, 0));
     TEST_ASSERT_FALSE(snapshot.restore(*h.renderer, 0, 0));
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, 0, 0,
+                                       ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
 
-    // With a capture in place restore works, but recenter() is still a stub
-    // until T4 and must not touch the framebuffer.
-    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, 0, 0,
-                                      ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
-    TEST_ASSERT_TRUE(snapshot.isValid());
-    TEST_ASSERT_TRUE(snapshot.canRestore(0, 0));
-    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, 17, 0));
-    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer);
+    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer, 0, 0);
+    h.renderer->beginFrame();
+    static uint8_t probe[kFbBytes];
+    std::memset(probe, kSurvivor, sizeof(probe));
+    TEST_ASSERT_FALSE_MESSAGE(h.renderer->restoreDirtyCellsFromSnapshot(probe),
+                              "without a capture the advice must not suppress the clear");
+
+    // An unallocated snapshot says the same, and stays callable.
+    ScrollingLayerSnapshot empty;
+    TEST_ASSERT_FALSE(empty.restore(*h.renderer, 0, 0));
+    TEST_ASSERT_FALSE(empty.recenter(*h.renderer, 0, 0, ScrollingLayerDrawContext{}));
+    empty.adviseFramebufferBeforeBeginFrame(*h.renderer, 0, 0);
 }
 
 /// T16: capture() leaves the VIEW on the framebuffer, not the last panel, and
@@ -703,6 +793,314 @@ void test_mark_rect_marks_exactly_the_covered_cells(void) {
     TEST_ASSERT_EQUAL_UINT32(16u * 16u, repainted);
 }
 
+/// T6-window: the recentre itself, at every magnitude the domain allows on one
+/// axis, in both directions.
+void test_recenter_single_axis_deltas_match_reference(void) {
+    checkRecenterParity(kRecenterMargin + 1, 0);  // M+1: the first recentre
+    checkRecenterParity(kRecenterMargin + 2, 0);  // M+2
+    checkRecenterParity(2 * kRecenterMargin, 0);  // 2M: the last recentre
+    checkRecenterParity(-(kRecenterMargin + 1), 0);
+    checkRecenterParity(0, kRecenterMargin + 1);
+    checkRecenterParity(0, kRecenterMargin + 2);
+    checkRecenterParity(0, 2 * kRecenterMargin);
+    checkRecenterParity(0, -(2 * kRecenterMargin));
+}
+
+/// Both axes at once: the horizontal strip is slid before the vertical one, and
+/// the corner they share is drawn twice.
+void test_recenter_diagonal_deltas_match_reference(void) {
+    checkRecenterParity(kRecenterMargin + 1, kRecenterMargin + 1);
+    checkRecenterParity(-(kRecenterMargin + 1), kRecenterMargin + 2);
+}
+
+/// The regression the strip width exists for: the view only needs `|d| - M`
+/// columns, but the new margin is the whole `|d|`. Restoring at the far edge of
+/// the new margin reads those outermost columns, so a narrow redraw shows up
+/// here as stale bytes instead of a wrong-looking but self-consistent frame.
+void test_recenter_fills_the_whole_exposed_strip(void) {
+    Harness h;
+    Oracle oracle;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 5;
+    const int camY = -9;
+    const int delta = kRecenterMargin + 1;
+    const int newCamX = camX + delta;
+    const int newCamY = camY + delta;
+
+    captureThenRecenter(snapshot, *h.renderer, camX, camY, delta, delta);
+    h.renderer->beginFrame();
+
+    const int probes[4][2] = {
+        {newCamX - kRecenterMargin, newCamY},
+        {newCamX + kRecenterMargin, newCamY},
+        {newCamX, newCamY - kRecenterMargin},
+        {newCamX, newCamY + kRecenterMargin},
+    };
+    for (const auto& probe : probes) {
+        std::memset(gFrameBuffer, kSurvivor, sizeof(gFrameBuffer));
+        TEST_ASSERT_TRUE(snapshot.restore(*h.renderer, probe[0], probe[1]));
+        drawReference(oracle, probe[0], probe[1]);
+        assertFrameEquals(oracle.framebuffer,
+                          "restore at the far edge of the new margin must match the reference");
+    }
+}
+
+/// The ends of the domain: inside the margin recentre is not the caller's tool,
+/// beyond twice the margin only a capture is. Neither refusal may touch any of
+/// the state the caller can see.
+void test_recenter_refuses_outside_its_domain(void) {
+    Harness h;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 20;
+    const int camY = 40;
+
+    TEST_ASSERT_TRUE(snapshot.allocateForRenderer(*h.renderer, kRecenterMargin, kRecenterMargin));
+    // No capture yet.
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX, camY,
+                                       ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+
+    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, camX, camY,
+                                      ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    h.renderer->setDisplayOffset(-3, -4);
+    std::memset(gFrameBuffer, kSurvivor, sizeof(gFrameBuffer));
+
+    // restore() covers these, so recentre leaves them alone.
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX, camY,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX + kRecenterMargin,
+                                        camY - kRecenterMargin,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+
+    // Beyond twice the margin the exposed strip is as expensive as a capture.
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX + 2 * kRecenterMargin + 1, camY,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX, camY - (2 * kRecenterMargin + 1),
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+
+    for (std::size_t i = 0; i < kFbBytes; ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(kSurvivor, gFrameBuffer[i],
+            "a refused recentre must leave the framebuffer untouched");
+    }
+    TEST_ASSERT_EQUAL_INT(-3, h.renderer->getXOffset());
+    TEST_ASSERT_EQUAL_INT(-4, h.renderer->getYOffset());
+    // The anchor did not move, so the capture is still the one restore() uses.
+    TEST_ASSERT_TRUE(snapshot.canRestore(camX, camY));
+}
+
+/// recentre() writes framebuffer bytes outside every draw path, so it owes the
+/// present the same full-view mark capture() and restore() do.
+void test_recenter_marks_the_whole_view_in_the_dirty_grid(void) {
+    Harness h;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 12;
+    const int camY = 34;
+
+    captureThenRecenter(snapshot, *h.renderer, camX, camY, kRecenterMargin + 1,
+                        kRecenterMargin + 1);
+
+    // Consume the recentre marks, then replay whatever is left in the grid.
+    h.renderer->beginFrame();
+    static uint8_t sentinel[kFbBytes];
+    std::memset(sentinel, kSentinel, sizeof(sentinel));
+    TEST_ASSERT_TRUE_MESSAGE(h.renderer->restoreDirtyCellsFromSnapshot(sentinel),
+                             "recenter() must mark the view it repainted, or the present skips it");
+    for (std::size_t i = 0; i < kFbBytes; ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(kSentinel, gFrameBuffer[i],
+            "every cell of the recentred view must be in the dirty grid");
+    }
+}
+
+/// The advice is the only reason `restore()` can avoid the clear: it must be
+/// given exactly on the frames restore() will cover the whole view.
+void test_advise_suppresses_the_clear_only_when_restore_covers_the_view(void) {
+    Harness h;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 30;
+    const int camY = 50;
+    TEST_ASSERT_TRUE(snapshot.allocateForRenderer(*h.renderer, kRecenterMargin, kRecenterMargin));
+    const ScrollingLayerDrawContext ctx{nullptr, &drawWorldPattern};
+
+    // 1. No capture: nothing covers the frame, so the clear must still happen.
+    std::memset(gFrameBuffer, kSentinel, sizeof(gFrameBuffer));
+    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer, camX, camY);
+    h.renderer->beginFrame();
+    static uint8_t probe[kFbBytes];
+    std::memset(probe, kSurvivor, sizeof(probe));
+    TEST_ASSERT_FALSE_MESSAGE(h.renderer->restoreDirtyCellsFromSnapshot(probe),
+                              "without a capture the advice must not suppress the clear");
+
+    // 2. Captured, and the camera is inside the margin: restore covers the whole
+    //    view, so the frame must survive beginFrame() untouched.
+    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, camX, camY, ctx));
+    std::memset(gFrameBuffer, kSentinel, sizeof(gFrameBuffer));
+    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer, camX + kRecenterMargin, camY);
+    h.renderer->beginFrame();
+    for (std::size_t i = 0; i < kFbBytes; ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(
+            kSentinel, gFrameBuffer[i],
+            "a frame restore will cover must keep the framebuffer it is about to restore over");
+    }
+
+    // 3. A delta that needs a recentre: restore cannot cover it, so no advice and
+    //    the cells the capture marked are cleared as usual.
+    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, camX, camY, ctx));
+    std::memset(gFrameBuffer, kSentinel, sizeof(gFrameBuffer));
+    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer, camX + kRecenterMargin + 1, camY);
+    h.renderer->beginFrame();
+    for (std::size_t i = 0; i < kFbBytes; ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(
+            0, gFrameBuffer[i],
+            "a frame restore cannot cover must not have its clear suppressed");
+    }
+}
+
+/// One axis with margin 0: no horizontal buffer exists, so any horizontal delta
+/// (even one inside 2*margin) must be refused, while the vertical axis still
+/// recentres (C2/S5).
+void test_probe_zero_margin_axis_refuses_and_vertical_still_recentres(void) {
+    Harness h;
+    Oracle oracle;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 40;
+    const int camY = -12;
+
+    TEST_ASSERT_TRUE(snapshot.allocateForLogicalSize(kFbWidth, kFbHeight, 0, kRecenterMargin));
+    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, camX, camY,
+                                      ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX + 1, camY,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    TEST_ASSERT_FALSE(snapshot.canRestore(camX + 1, camY));
+
+    TEST_ASSERT_TRUE(snapshot.recenter(*h.renderer, camX, camY + kRecenterMargin + 1,
+                                       ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    drawReference(oracle, camX, camY + kRecenterMargin + 1);
+    assertFrameEquals(oracle.framebuffer, "vertical recentre on a margin-0-X snapshot");
+
+    TEST_ASSERT_TRUE(snapshot.restore(*h.renderer, camX, camY + kRecenterMargin + 1 - kRecenterMargin));
+    drawReference(oracle, camX, camY + 1);
+    assertFrameEquals(oracle.framebuffer, "restore at the far edge of the new margin");
+
+    TEST_ASSERT_FALSE(snapshot.restore(*h.renderer, camX + 1, camY + kRecenterMargin + 1));
+}
+
+/// Refusals must not touch the stored buffer, the framebuffer or the offset,
+/// and the full |dx| strip must be filled: hashing the whole buffer through the
+/// four margin-corner restores proves both (S5/S6).
+void test_probe_refusals_leave_the_buffer_byte_identical(void) {
+    Harness h;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 100;
+    const int camY = 60;
+
+    TEST_ASSERT_TRUE(snapshot.allocateForRenderer(*h.renderer, kRecenterMargin, kRecenterMargin));
+    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, camX, camY,
+                                      ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+
+    const uint64_t before = bufferFingerprint(snapshot, *h.renderer, camX, camY);
+    TEST_ASSERT_TRUE(before != 0u);
+
+    h.renderer->setDisplayOffset(-7, 9);
+    std::memset(gFrameBuffer, kSurvivor, sizeof(gFrameBuffer));
+
+    // Inside the margin: restore() is the path.
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX, camY,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX + kRecenterMargin,
+                                        camY - kRecenterMargin,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    // Beyond 2*margin: capture() is the path.
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX + 2 * kRecenterMargin + 1, camY,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX,
+                                        camY - (2 * kRecenterMargin + 1),
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    // No callback.
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX + kRecenterMargin + 1, camY,
+                                        ScrollingLayerDrawContext{nullptr, nullptr}));
+
+    for (std::size_t i = 0; i < kFbBytes; ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(kSurvivor, gFrameBuffer[i],
+                                        "a refused recentre must not write the framebuffer");
+    }
+    TEST_ASSERT_EQUAL_INT(-7, h.renderer->getXOffset());
+    TEST_ASSERT_EQUAL_INT(9, h.renderer->getYOffset());
+    TEST_ASSERT_TRUE(snapshot.canRestore(camX, camY));
+
+    TEST_ASSERT_EQUAL_UINT64(before, bufferFingerprint(snapshot, *h.renderer, camX, camY));
+}
+
+/// Two recentres back to back: the anchor and the newly filled margin must stay
+/// consistent in both directions (S5).
+void test_probe_two_recentres_in_sequence_stay_valid(void) {
+    Harness h;
+    Oracle oracle;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 100;
+    const int camY = 200;
+    const ScrollingLayerDrawContext ctx{nullptr, &drawWorldPattern};
+
+    TEST_ASSERT_TRUE(snapshot.allocateForRenderer(*h.renderer, kRecenterMargin, kRecenterMargin));
+    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, camX, camY, ctx));
+
+    TEST_ASSERT_TRUE(snapshot.recenter(*h.renderer, camX + 17, camY, ctx));
+    drawReference(oracle, camX + 17, camY);
+    assertFrameEquals(oracle.framebuffer, "first recentre");
+
+    TEST_ASSERT_TRUE(snapshot.recenter(*h.renderer, camX + 34, camY, ctx));
+    drawReference(oracle, camX + 34, camY);
+    assertFrameEquals(oracle.framebuffer, "second recentre, same direction");
+
+    TEST_ASSERT_TRUE(snapshot.restore(*h.renderer, camX + 34 - kRecenterMargin, camY));
+    drawReference(oracle, camX + 34 - kRecenterMargin, camY);
+    assertFrameEquals(oracle.framebuffer, "restore at the trailing edge after two recentres");
+
+    // Back in two legal steps: 34 -> 17 -> 0, each a delta of 17.
+    TEST_ASSERT_TRUE(snapshot.recenter(*h.renderer, camX + 17, camY, ctx));
+    drawReference(oracle, camX + 17, camY);
+    assertFrameEquals(oracle.framebuffer, "recentre back, step one");
+    TEST_ASSERT_TRUE(snapshot.recenter(*h.renderer, camX, camY, ctx));
+    drawReference(oracle, camX, camY);
+    assertFrameEquals(oracle.framebuffer, "recentre back to the original camera");
+}
+
+/// The advice's usable() guard: after a logical resize the capture can no
+/// longer restore, so the clear must not be suppressed (S6/advise guard).
+void test_probe_advise_skips_a_resized_renderer(void) {
+    Harness h;
+    ScrollingLayerSnapshot snapshot;
+    const int camX = 10;
+    const int camY = 20;
+    const int smallH = kFbHeight / 2;
+
+    TEST_ASSERT_TRUE(snapshot.allocateForRenderer(*h.renderer, kRecenterMargin, kRecenterMargin));
+    TEST_ASSERT_TRUE(snapshot.capture(*h.renderer, camX, camY,
+                                      ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+
+    h.renderer->setDisplaySize(kFbWidth, smallH);
+    // Consume the full-dirty state the resize installed; the mock's clearBuffer
+    // does not touch the sprite buffer, so the observable path is the selective
+    // cell clear, which needs marks from the previous frame.
+    h.renderer->beginFrame();
+    TEST_ASSERT_FALSE(snapshot.restore(*h.renderer, camX, camY));
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, camX + kRecenterMargin + 1, camY,
+                                        ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    TEST_ASSERT_FALSE(snapshot.capture(*h.renderer, camX, camY,
+                                       ScrollingLayerDrawContext{nullptr, &drawWorldPattern}));
+    h.renderer->markScrollingSnapshotRect(0, 0, kFbWidth, smallH);
+
+    std::memset(gFrameBuffer, kSentinel, sizeof(gFrameBuffer));
+    TEST_ASSERT_TRUE(snapshot.canRestore(camX, camY));
+    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer, camX, camY);
+    h.renderer->beginFrame();
+
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kFbWidth * smallH); ++i) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(
+            0, gFrameBuffer[i],
+            "the advice must not suppress the clear for a renderer restore() refuses");
+    }
+}
+
 /// A full-view rectangle is what capture(), restore() and recenter() mark on
 /// every path, so it must reach every cell -- not just the first panel.
 void test_mark_full_view_rect_covers_every_cell(void) {
@@ -785,9 +1183,9 @@ void test_snapshot_disabled_degrades_to_no_cache(void) {
     // The flag-off body ignores the context entirely and reports unavailable.
     TEST_ASSERT_FALSE(snapshot.capture(*h.renderer, 0, 0, ScrollingLayerDrawContext{}));
     TEST_ASSERT_FALSE(snapshot.restore(*h.renderer, 0, 0));
-    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, 0, 0));
+    TEST_ASSERT_FALSE(snapshot.recenter(*h.renderer, 0, 0, ScrollingLayerDrawContext{}));
     TEST_ASSERT_FALSE(snapshot.canRestore(0, 0));
-    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer);
+    snapshot.adviseFramebufferBeforeBeginFrame(*h.renderer, 0, 0);
     snapshot.invalidate();
     snapshot.clear();
 }
@@ -813,7 +1211,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_allocate_different_size_reallocates);
     RUN_TEST(test_clear_releases_and_invalidate_only_drops_contents);
     RUN_TEST(test_allocate_for_renderer_uses_logical_view);
-    RUN_TEST(test_recenter_and_advise_remain_stubs);
+    RUN_TEST(test_no_capture_means_no_restore_no_recenter_no_advice);
     RUN_TEST(test_capture_leaves_the_reference_view_and_the_offset);
     RUN_TEST(test_restore_delta_zero_matches_reference);
     RUN_TEST(test_restore_deltas_within_margin_match_reference);
@@ -821,6 +1219,16 @@ int main(int argc, char** argv) {
     RUN_TEST(test_restore_marks_the_whole_view_in_the_dirty_grid);
     RUN_TEST(test_capture_requires_a_callback_and_an_8bpp_framebuffer);
     RUN_TEST(test_capture_without_allocation_reports_false);
+    RUN_TEST(test_recenter_single_axis_deltas_match_reference);
+    RUN_TEST(test_recenter_diagonal_deltas_match_reference);
+    RUN_TEST(test_recenter_fills_the_whole_exposed_strip);
+    RUN_TEST(test_recenter_refuses_outside_its_domain);
+    RUN_TEST(test_recenter_marks_the_whole_view_in_the_dirty_grid);
+    RUN_TEST(test_advise_suppresses_the_clear_only_when_restore_covers_the_view);
+    RUN_TEST(test_probe_zero_margin_axis_refuses_and_vertical_still_recentres);
+    RUN_TEST(test_probe_refusals_leave_the_buffer_byte_identical);
+    RUN_TEST(test_probe_two_recentres_in_sequence_stay_valid);
+    RUN_TEST(test_probe_advise_skips_a_resized_renderer);
     RUN_TEST(test_partial_panels_clear_and_signed_deltas_match_reference);
     RUN_TEST(test_capture_and_restore_refuse_a_logical_size_mismatch);
     RUN_TEST(test_mark_rect_marks_exactly_the_covered_cells);

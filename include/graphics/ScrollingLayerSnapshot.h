@@ -84,6 +84,24 @@ struct ScrollingLayerDrawContext {
  * alternatives, never complements: two frame-sized buffers do not fit on the
  * targets this engine runs on.
  *
+ * ### What the caller must invalidate, because the class cannot see it
+ *
+ * The buffer holds 8bpp palette indices, so anything that changes what the same
+ * world coordinate would draw makes it stale, and the class cannot detect any of
+ * it:
+ *
+ * - a palette change after the capture (C3);
+ * - a `runtimeMask` change that hides or reveals tiles (C5);
+ * - an animated tile stepping inside the captured region (C4);
+ * - a scene change, i.e. a different static layer (C6).
+ *
+ * `invalidate()` is the exit for all four: the next restore() reports cold and
+ * the caller redraws and captures. The class deliberately does not try to
+ * detect them -- it has no idea what it is holding. What it does detect on its
+ * own is geometry: a logical resolution change since allocation makes
+ * capture()/restore()/recenter() refuse, and a camera delta outside the margin
+ * makes restore() refuse so the caller recenters or recaptures.
+ *
  * ### Usage
  *
  * @code
@@ -99,7 +117,9 @@ struct ScrollingLayerDrawContext {
  * const int camX = -renderer.getXOffset();
  * const int camY = -renderer.getYOffset();
  * if (!scrolling_.restore(renderer, camX, camY)) {
- *     scrolling_.capture(renderer, camX, camY, {this, &Scene::drawStaticLayers});
+ *     if (!scrolling_.recenter(renderer, camX, camY, {this, &Scene::drawStaticLayers})) {
+ *         scrolling_.capture(renderer, camX, camY, {this, &Scene::drawStaticLayers});
+ *     }
  * }
  * @endcode
  *
@@ -248,31 +268,53 @@ public:
     /**
      * @brief Slides the buffer by the camera delta and redraws the exposed strip.
      *
-     * Valid while the delta stays within twice the margin; beyond that the
-     * exposed strip is as expensive as a capture, so the caller captures instead.
+     * The middle speed between restore() and capture(), for the case the margin
+     * cannot serve: the buffer content is moved with `memmove` (per row for the
+     * horizontal delta, then as whole rows for the vertical one), the anchor
+     * moves to the new camera, and only the newly exposed strip is drawn.
+     *
+     * The whole exposed strip is redrawn -- `|dx|` buffer columns and `|dy|`
+     * buffer rows, not the narrower `|dx| - margin` the view alone needs. The
+     * new margin is exactly those outer columns and rows, and a later restore()
+     * inside that margin reads them; leaving them stale would return garbage
+     * that no frame ever showed. The cost is one view-sized callback draw per
+     * strip panel: the strip is taller (or wider) than the view, so it tiles,
+     * at most two panels per axis and four on the diagonal, where the corner is
+     * drawn twice.
+     *
+     * Domain: false when restore() already covers the delta (`|dx| <= marginX &&
+     * |dy| <= marginY`) and false when it is beyond a capture (`|dx| > 2 *
+     * marginX` or `|dy| > 2 * marginY`). On false the buffer, the framebuffer and
+     * the caller's display offset are untouched.
+     *
+     * On success the view is on the framebuffer and marked in the current dirty
+     * grid, exactly like capture(), and the caller's display offset is restored.
      *
      * @param renderer Renderer that redraws the exposed strip.
      * @param cameraX  World X of the view's top-left corner.
      * @param cameraY  World Y of the view's top-left corner.
-     * @return false when there is no capture or the delta is outside that domain.
-     *
-     * @todo T4: real body.
+     * @param ctx      Callback that draws the static layers in world space.
+     * @return false when there is no capture, the delta belongs to restore() or
+     *         to capture(), or the callback is null / the renderer is unusable.
      */
-    [[nodiscard]] bool recenter(Renderer& renderer, int cameraX, int cameraY);
+    [[nodiscard]] bool recenter(Renderer& renderer, int cameraX, int cameraY,
+                                const ScrollingLayerDrawContext& ctx);
 
     /**
      * @brief Tells the renderer it may skip its own clear this frame.
      *
-     * Call from `Scene::adviseFramebufferBeforeBeginFrame`. Only advises
-     * suppression on frames restore() will cover the framebuffer itself; on a
-     * cold frame the clear must still happen. Harmless to skip -- the result is
-     * a redundant clear, not a wrong frame.
+     * Call from `Scene::adviseFramebufferBeforeBeginFrame`, before
+     * `Renderer::beginFrame`. The clear is suppressed only when restore() will
+     * cover the whole view at this camera, which is precisely canRestore() with
+     * a usable renderer: on any other frame the caller redraws from scratch and
+     * still needs the clear. Harmless to skip -- the result is a redundant
+     * clear, not a wrong frame.
      *
      * @param renderer Renderer receiving the advice.
-     *
-     * @todo T4: advise only while a restore is pending.
+     * @param cameraX  World X of the view's top-left corner.
+     * @param cameraY  World Y of the view's top-left corner.
      */
-    void adviseFramebufferBeforeBeginFrame(Renderer& renderer) const;
+    void adviseFramebufferBeforeBeginFrame(Renderer& renderer, int cameraX, int cameraY) const;
 
 private:
 #if PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT
@@ -312,6 +354,32 @@ private:
      * report "unavailable" instead of copying across it.
      */
     [[nodiscard]] bool usable(Renderer& renderer) const;
+
+    /**
+     * @brief Draws a world rectangle through the callback and copies it into
+     *        the buffer.
+     *
+     * Tiles the rectangle with view-sized panels, because one callback draw can
+     * never paint more than one view: the buffer is wider and taller than the
+     * view whenever a margin is non-zero. Used by capture() for the whole buffer
+     * and by recenter() for the exposed strips.
+     *
+     * @param renderer Renderer used for the draw.
+     * @param ctx      Callback that draws in world space.
+     * @param worldX   World X of the rectangle's top-left corner.
+     * @param worldY   World Y of the rectangle's top-left corner.
+     * @param width    Rectangle width in pixels, > 0.
+     * @param height   Rectangle height in pixels, > 0.
+     * @param bufferX  Buffer column the rectangle's left edge maps to.
+     * @param bufferY  Buffer row the rectangle's top edge maps to.
+     */
+    void drawWorldRectIntoBuffer(Renderer& renderer, const ScrollingLayerDrawContext& ctx,
+                                 int worldX, int worldY, int width, int height, int bufferX,
+                                 int bufferY);
+
+    /// Leaves the stored view on the framebuffer: it is what the caller's frame
+    /// would have shown, and capture()/recenter() both promise it.
+    void copyViewToFramebuffer(uint8_t* fb8, int viewW, int viewH) const;
 #endif
 };
 
