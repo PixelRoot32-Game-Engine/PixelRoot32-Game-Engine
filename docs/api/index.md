@@ -104,6 +104,7 @@ Some modules are optional and can be disabled to save memory:
 | Partial Present | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Disabled |
 | Render Telemetry | `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Disabled |
 | Debug Overlay | `PIXELROOT32_ENABLE_DEBUG_OVERLAY` | Disabled |
+| Pixel counter (debug) | `PIXELROOT32_ENABLE_PIXEL_COUNTER` | Disabled |
 
 ---
 

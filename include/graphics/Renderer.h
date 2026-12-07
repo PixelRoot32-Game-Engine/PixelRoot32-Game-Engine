@@ -17,6 +17,7 @@
 #include "DrawSurface.h"
 #include "DisplayConfig.h"
 #include "Color.h"
+#include "PixelCounter.h"
 #include "Font.h"
 #include "TileAnimation.h"
 
@@ -1474,8 +1475,12 @@ private:
     static constexpr uint8_t kSpritePaletteSlotContextInactive = 0xFF;
     uint8_t currentSpritePaletteSlot = kSpritePaletteSlotContextInactive;
 
-    void drawSpriteInternal(const Sprite2bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr);
-    void drawSpriteInternal(const Sprite4bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr);
+    void drawSpriteInternal(const Sprite2bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr, PixelSource source = PixelSource::Sprite2bpp);
+    void drawSpriteInternal(const Sprite4bpp& sprite, int x, int y, const uint16_t* paletteLUT, bool flipX, const uint8_t* packedLUT = nullptr, PixelSource source = PixelSource::Sprite4bpp);
+
+    /// 1bpp blit body shared by drawSprite() and the tilemap loops, which need
+    /// the pixels attributed to Tilemap instead of Sprite1bpp.
+    void drawSprite1bpp(const Sprite& sprite, int x, int y, Color color, bool flipX, PixelSource source);
 
     void ensureDirtyGridSized();
     void markDirtyLogicalRect(int x, int y, int w, int h);

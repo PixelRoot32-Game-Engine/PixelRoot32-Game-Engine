@@ -46,6 +46,7 @@ This document covers global configuration options, build flags, and compile-time
 | `PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING` | Enable dirty region profiling metrics. | `0` |
 | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Send only the rows a frame touched (up to 8 row bands) on a row-addressable driver. Requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1`, otherwise a silent no-op. No extra RAM; `DrawSurface::presentBands()` default presents the full frame. | `0` |
 | `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Emit one per-frame timing record to a `setSink()` callback (`include/core/RenderTelemetry.h`). Zero cost when off (the linker drops the module); reuses the profiler's `micros()` marks when profiling is on. | `0` |
+| `PIXELROOT32_ENABLE_PIXEL_COUNTER` | Debug-only decoded-vs-written pixel counters for the 1bpp/2bpp/4bpp and tilemap blits (`graphics/PixelCounter.h`). Flag off compiles to nothing at the call sites, so the blit loops are unchanged; flag on is a measurement build, not a shipping configuration. | `0` |
 | `PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK` | TFT_eSPI DMA line batch size. | `60` |
 | `PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK_FALLBACK` | Fallback DMA batch size if memory fails. | `30` |
 | `PIXELROOT32_TFT_12BIT_COLOR` | Send frames as 12-bit RGB444 (2 pixels per 3 bytes) instead of RGB565. Experimental. | `0` |

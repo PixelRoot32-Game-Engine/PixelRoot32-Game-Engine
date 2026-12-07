@@ -534,6 +534,16 @@ namespace pixelroot32::platforms::config {
     inline constexpr bool EnableRenderTelemetry = false;
     #endif
 
+    #if PIXELROOT32_ENABLE_PIXEL_COUNTER
+
+    /** @brief Type-safe access to EnablePixelCounter configuration. */
+    inline constexpr bool EnablePixelCounter = true;
+    #else
+
+    /** @brief Type-safe access to EnablePixelCounter configuration. */
+    inline constexpr bool EnablePixelCounter = false;
+    #endif
+
     #if PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING && defined(PIXELROOT32_DEBUG_MODE)
 
     /** @brief Type-safe access to EnableDirtyRegionProfiling configuration. */

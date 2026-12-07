@@ -112,6 +112,21 @@
 #endif
 
 // -----------------------------------------------------------------------------
+// Pixel counter (debug)
+// -----------------------------------------------------------------------------
+// Counts source pixels decoded and pixels actually written by every blit path
+// (1bpp/2bpp/4bpp sprites and tilemaps). It exists to decide whether clamping
+// the span once per sprite (P6) or skipping interior transparent runs (P7)
+// removes enough work to be worth the change; it is a measurement tool, not a
+// runtime feature.
+//
+// Default 0. With the flag off every hook is an empty inline function and no
+// storage exists, so the blit loops compile byte-for-byte as before.
+#if !defined(PIXELROOT32_ENABLE_PIXEL_COUNTER)
+#define PIXELROOT32_ENABLE_PIXEL_COUNTER 0
+#endif
+
+// -----------------------------------------------------------------------------
 // Gameplay Framework Feature Defaults
 // -----------------------------------------------------------------------------
 // By default, the gameplay framework capabilities are disabled. No existing
