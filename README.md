@@ -19,12 +19,12 @@
   <a href="#-key-features">Features</a> •
   <a href="#-demo-projects">Demo Projects</a> •
   <a href="#-tool-suite">Tool Suite</a> •
-  <a href="#-quick-start">Quick Start</a> •
+  <a href="#quick-start">Quick Start</a> •
   <a href="#-best-practices">Best Practices</a> •
   <a href="#-documentation">Documentation</a> •
   <a href="#-roadmap">Roadmap</a> •
   <a href="#-changelog">Changelog</a> •
-  <a href="#-contributing">Contributing</a> •
+  <a href="#-contribute">Contributing</a> •
   <a href="#-license">License</a> •
   <a href="#-credits">Credits</a>
 </p>
@@ -72,6 +72,7 @@ Watch PixelRoot32 running on ESP32 with example games:
 - **Cross-Platform**: Develop on PC (Windows/Linux/macOS) and deploy on ESP32.
 - **Scene-Entity System**: Intuitive management of Scenes, Entities, and Actors.
 - **High Performance**: Optimized for ESP32 with DMA transfers, IRAM-cached rendering, and a Dirty Regions pipeline.
+- **Render Pipeline**: Per-frame render telemetry, an opt-in partial present that sends only the dirty row bands, a scroll-aware static layer snapshot for scrolling backgrounds (opt-in, S3), and a debug pixel counter - each behind its own `PIXELROOT32_ENABLE_*` flag, default `0`.
 - **Sprite System**: Support for 1bpp/2bpp/4bpp sprites with multi-palette selection, flipping, rotation, and animation.
 - **Tilemap Support**: Optimized rendering with viewport culling, static layer caching, multi-palette, and tile animations.
 - **Tile Animation System**: Frame-based animations (water, lava) with O(1) frame resolution and zero-allocation policy.
@@ -94,16 +95,17 @@ Watch PixelRoot32 running on ESP32 with example games:
 
 ## 🎮 Demo Projects
 
-**[PixelRoot32-Demo-Projects](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects)** is the companion repository: **31 complete,
+**[PixelRoot32-Demo-Projects](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects)** is the companion repository: **39 complete,
 self-contained projects** you can copy, build and play.
 
 | Category | Count | A sample of what is there |
 |----------|:-----:|---------------------------|
 | Getting started | 2 | [`hello_world`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/getting_started/hello_world) — the smallest complete project |
-| Games | 12 | [`bomberbot`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/bomberbot), [`chess`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/chess), [`2048`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/2048), [`snake`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/snake) |
+| Games | 17 | [`bomberbot`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/bomberbot), [`chess`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/chess), [`2048`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/2048), [`snake`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/games/snake) |
 | Gameplay | 4 | [`state_machine`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/gameplay/state_machine), [`metroidvania`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/gameplay/metroidvania) |
-| Graphics | 5 | [`iso_dungeon`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/iso_dungeon), [`depth_sort`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/depth_sort) |
+| Graphics | 6 | [`iso_dungeon`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/iso_dungeon), [`depth_sort`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/depth_sort) |
 | Audio | 2 | [`music_sequencer`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/audio/music_sequencer), [`sfx_bank`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/audio/sfx_bank) |
+| Networking | 2 | [`esp_now_dice`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/networking/esp_now_dice), [`pong`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/networking/pong) |
 | UI · Input · Performance | 6 | menus, digital and touch controls, and profiling vehicles |
 
 Every demo is a standalone PlatformIO project that builds against the
@@ -189,7 +191,7 @@ PlatformIO will automatically download and install the library and its dependenc
 
    Each folder (`sprites`, `camera`, `animated_tilemap`, `physics`, `platformer`, `dialog`, `persistence`, `mono_oled`, `esp_now`, `esp_now_ping`, `apu_profiles`) is a **standalone PlatformIO project** with its own `platformio.ini`. See the [examples catalogue](examples/README.md) for what each one demonstrates and which opt-in capability it turns on. Complete games and larger use cases live in [**PixelRoot32-Demo-Projects**](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects).
 
-2. **Open that example folder in VS Code** (File → Open Folder) and select the environment named in its `platformio.ini` (`env:esp32dev`, `env:esp32cyd`, `env:esp32c3_node_up`, `env:esp32c3_node_a`, `env:native`, and so on).
+2. **Open that example folder in VS Code** (File → Open Folder) and select the environment named in its `platformio.ini` (`env:esp32dev`, `env:esp32cyd`, `env:esp32c3_node_up`, `env:esp32c3_node_down`, `env:native`, and so on).
 3. **Build and Upload** using PlatformIO.
 
 > 📚 **More information:** See the [Getting Started Guide](https://docs.pixelroot32.org/).
@@ -206,7 +208,7 @@ To ensure high performance on ESP32, PixelRoot32 enforces strict development pat
 4. **Platform Memory**: Use `PIXELROOT32_FLASH_ATTR` and `PIXELROOT32_READ_*_P` macros for cross-platform Flash/RAM access.
 5. **Centralized Logging**: Use `log()` from `core/Log.h` instead of `Serial.print` or `printf`.
 
-> 📘 **Essential Reading**: Check the **[Style & Best Practices Guide](docs/guide/index.md#-standards-&-compatibility)** for detailed rules on memory management, performance optimization, and coding style.
+> 📘 **Essential Reading**: Check the **[Style & Best Practices Guide](docs/guide/index.md#standards--compatibility)** for detailed rules on memory management, performance optimization, and coding style.
 
 ---
 
@@ -224,11 +226,11 @@ To ensure high performance on ESP32, PixelRoot32 enforces strict development pat
 - **[Camera Example](examples/camera/)**: `Camera2D` following with smoothing and bounds, parallax layers, camera effects and a scripted `CameraTween` pan.
 - **[Platformer Example](examples/platformer/)**: `KinematicActor`, `RigidActor` and `StaticActor` in one screen, with one-way platforms and collision layers/masks — the Godot `CharacterBody2D`/`RigidBody2D`/`StaticBody2D` mapping.
 - **[API Reference](docs/api/index.md)**: Class reference and usage.
-- **[Architecture](docs/architecture/overview.md)**: System design and layer hierarchy.
+- **[Architecture](docs/architecture/index.md)**: System design and layer hierarchy.
 - **[Physics System](docs/architecture/physics-subsystem.md)**: Flat Solver documentation.
 - **[Audio Subsystem](docs/architecture/audio-subsystem.md)**: Sound engine details.
 - **[Persistence](docs/architecture/persistence-subsystem.md)**: Save/load module, its adapters and the record envelope.
-- **[Contributing](CONTRIBUTING.md)** | **[Style Guide](docs/guide/style-guide.md)**
+- **[Contributing](CONTRIBUTING.md)** | **[Style Guide](docs/guide/coding-style.md)**
 
 ---
 
