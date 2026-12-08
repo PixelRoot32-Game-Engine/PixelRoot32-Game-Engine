@@ -118,6 +118,19 @@ public:
     uint8_t getRows() const { return rows; }
 
     /**
+     * @brief Gets the total heap bytes held by both cell buffers.
+     *
+     * Each buffer occupies `ceil(cols / 8) * rows` bytes (a row of cells is
+     * padded to a whole byte), so the pair costs twice that. Returns 0 on a
+     * default-constructed or failed grid, where nothing is allocated. Exposed
+     * so the documented RAM budget (60 B at 120×120, 240 B at 240×240, 300 B
+     * at 320×240) is asserted against the real allocation in tests.
+     *
+     * @return The total allocated bytes across the prev and curr buffers.
+     */
+    size_t getTotalBytes() const { return byteCount * 2u; }
+
+    /**
      * @brief Gets the number of cells marked in the previous frame.
      * @return The number of cells marked in the previous frame.
      */

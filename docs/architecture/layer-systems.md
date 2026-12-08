@@ -210,9 +210,10 @@ AudioBackend
 | Particles | `PIXELROOT32_ENABLE_PARTICLES` | Enabled |
 | Touch Input | `PIXELROOT32_ENABLE_TOUCH` | Disabled |
 | Persistence (save data) | `PIXELROOT32_ENABLE_PERSISTENCE` | Disabled |
-| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
+| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Disabled |
 | Static tilemap framebuffer cache (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled |
 | Static layer snapshot (game-drawn layers) | `PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT` | Disabled |
+| Scroll-aware static layer snapshot (view + margin) | `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` | Disabled |
 | Dirty Regions (selective clear) | `PIXELROOT32_ENABLE_DIRTY_REGIONS` | Disabled |
 
 ---

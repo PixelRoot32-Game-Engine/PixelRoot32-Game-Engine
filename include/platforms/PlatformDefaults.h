@@ -94,6 +94,60 @@
 #endif
 
 // -----------------------------------------------------------------------------
+// Per-frame render telemetry (off by default)
+// -----------------------------------------------------------------------------
+// include/core/RenderTelemetry.h collects one record per frame (update, draw,
+// the clear inside draw, present, the driver's bus stages and the dirty
+// coverage) and hands it to a sink the application installs. It exists so a
+// harness can print its own row with every piece aligned to the same frame,
+// which the engine's own one-second averages cannot do: they split their
+// windows on their own millis() boundary and log one stage at a time.
+//
+// Default 0. Every call site is behind this flag, so a build that does not ask
+// for it never references the module, and -ffunction-sections/--gc-sections
+// drops it: no RAM, no flash, no per-frame work. With the flag on, Engine reuses
+// the profiler's four micros() marks instead of taking its own.
+#if !defined(PIXELROOT32_ENABLE_RENDER_TELEMETRY)
+#define PIXELROOT32_ENABLE_RENDER_TELEMETRY 0
+#endif
+
+// -----------------------------------------------------------------------------
+// Pixel counter (debug)
+// -----------------------------------------------------------------------------
+// Counts source pixels decoded and pixels actually written by every blit path
+// (1bpp/2bpp/4bpp sprites and tilemaps). It exists to decide whether clamping
+// the span once per sprite (P6) or skipping interior transparent runs (P7)
+// removes enough work to be worth the change; it is a measurement tool, not a
+// runtime feature.
+//
+// Default 0. With the flag off every hook is an empty inline function and no
+// storage exists, so the blit loops compile byte-for-byte as before.
+#if !defined(PIXELROOT32_ENABLE_PIXEL_COUNTER)
+#define PIXELROOT32_ENABLE_PIXEL_COUNTER 0
+#endif
+
+// -----------------------------------------------------------------------------
+// Scrolling layer snapshot (static background cache that survives a scroll)
+// -----------------------------------------------------------------------------
+// StaticLayerSnapshot caches the framebuffer and has to be invalidated on any
+// camera move. ScrollingLayerSnapshot caches the view plus a margin per axis, so
+// a pixel-scrolling room keeps its static background between redraws.
+//
+// Defaults to 0 for the same reason the snapshot above does, only more so: the
+// buffer is (view + 2 * margin) per axis, i.e. LARGER than a framebuffer. At
+// 128x128 with the recommended margin of 16 it is 25,600 B against 16,384 B, and
+// the classic ESP32 at 320x240 cannot allocate it at all -- there the
+// allocation fails and the scene keeps drawing every frame.
+//
+// This flag is feature INCLUSION only. Buffer sizes are decided where they are
+// reserved (Scene::init), never here: a build-wide size would tie every scene's
+// DRAM to one number. Games that never allocate one pay nothing either way: the
+// implementation is compiled out of the translation unit when the flag is off.
+#if !defined(PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT)
+#define PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT 0
+#endif
+
+// -----------------------------------------------------------------------------
 // Gameplay Framework Feature Defaults
 // -----------------------------------------------------------------------------
 // By default, the gameplay framework capabilities are disabled. No existing
@@ -452,7 +506,14 @@
 // Internal DAC (GPIO 25/26) exists only on classic ESP32.
 // NOT available on: ESP32-S3, ESP32-C3, ESP32-S2, ESP32-C6
 // Override: -D PIXELROOT32_NO_DAC_AUDIO to disable on classic ESP32.
-#if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_IDF_TARGET_ESP32) && !defined(PIXELROOT32_NO_DAC_AUDIO)
+//
+// The backend pushes samples through the legacy I2S built-in-DAC mode, which
+// ESP-IDF 6 removed (Arduino core 4.0.0). Core 3.x still ships the deprecated
+// header and keeps the backend. On cores that no longer ship `driver/i2s.h` it stays off
+// until it is ported to `driver/dac_continuous.h`; defining
+// PIXELROOT32_USE_DAC_AUDIO by hand there is a compile error in the header.
+#if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_IDF_TARGET_ESP32) \
+    && !defined(PIXELROOT32_NO_DAC_AUDIO) && __has_include(<driver/i2s.h>)
 #define PIXELROOT32_USE_DAC_AUDIO 1
 #endif
 

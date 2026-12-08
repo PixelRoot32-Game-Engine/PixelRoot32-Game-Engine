@@ -86,8 +86,9 @@ graph TD
 | Particles | `PIXELROOT32_ENABLE_PARTICLES` | Enabled |
 | Touch Input | `PIXELROOT32_ENABLE_TOUCH` | Disabled |
 | Persistence (save data) | `PIXELROOT32_ENABLE_PERSISTENCE` | Disabled |
-| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
+| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Disabled |
 | Static tilemap FB snapshot (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled (`PlatformDefaults.h`) |
+| Scroll-aware static layer snapshot | `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` | Disabled (`0`) |
 | Dirty Regions (selective clear) | `PIXELROOT32_ENABLE_DIRTY_REGIONS` | Disabled |
 | Debug Overlay | `PIXELROOT32_ENABLE_DEBUG_OVERLAY` | Disabled |
 
@@ -134,6 +135,25 @@ The engine also provides **`pixelroot32::graphics::StaticLayerSnapshot`** (`incl
 - Call **`invalidate()`** when the static layers would draw differently; the snapshot cannot detect this and deliberately does not try
 - Entities that must be depth-sorted against a mover stay **outside** the snapshot, in the per-frame sort
 - **Dirty Regions Interaction:** with dirty regions enabled `restore()` repaints only the previously-dirtied cells; without them it copies the whole buffer. When `beginFrame()` wipes the entire framebuffer — a fully-dirty grid, or nothing moved last frame — a per-cell restore would be unsound, so `Renderer` records what its clear did and the snapshot falls back to a full copy.
+
+### Scrolling Layer Snapshot
+
+`pixelroot32::graphics::ScrollingLayerSnapshot` (`include/graphics/ScrollingLayerSnapshot.h`) is the scroll-aware sibling. Both caches above are invalidated by camera motion — `StaticTilemapLayerCache` rebuilds as soon as the camera sample changes, and `StaticLayerSnapshot` asks the caller to `invalidate()` when the camera moves — which is precisely the case this class exists for. It caches the view **plus a margin on each axis** and remembers the camera anchor of the capture.
+
+- **Allocation:** `allocateForLogicalSize` / `allocateForRenderer` in `Scene::init()`, with explicit margins per axis
+- **Opt-in:** build flag `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1` (default `0`)
+- **Cost:** `(W + 2·Mx) × (H + 2·My)` bytes of internal DRAM per allocating scene — 25,600 B at 128×128 with the recommended margin of 16 (`kRecommendedMargin`). The 320×240 classic cannot serve it: the smallest useful buffer there (322×240, `M=1`, horizontal only) is 77,280 B against a measured 59,380 B contiguous-block ceiling after `Engine::init()`, so `allocate...` fails and the scene keeps drawing normally.
+- **Flag off:** the class is still declared and every method is a no-op, or returns `false`/`0`, so callers compile unchanged; the implementation is compiled out of the translation unit
+
+**Game / scene developer contract:**
+
+- `adviseFramebufferBeforeBeginFrame()` before `beginFrame()`, then try `restore()` → `recenter()` → `capture()` in that order of preference
+- The static layers are drawn only through the `ScrollingLayerDrawContext` callback, from `capture()` and `recenter()`; the class never draws anything itself
+- `restore()` covers `|Δ| ≤ margin` on each axis (delta 0 included), `recenter()` covers `margin + 1 … 2 × margin`, and beyond that the caller captures. A cold capture costs up to four view-sized panel draws (2 per axis, each with a clear); a recenter is a `memmove` plus up to two strip draws per axis, four on a diagonal
+- Both `capture()` and `recenter()` leave the view on the framebuffer and marked in the dirty grid, so the frame after either is a full present — the caller draws its dynamics on top with no repair step
+- Call `invalidate()` on a palette change, a `runtimeMask` change, a tile animation step inside the captured region, or a scene change; the class detects only geometry (logical size and camera delta)
+- **One snapshot mechanism per scene:** this, `StaticLayerSnapshot` and `StaticTilemapLayerCache` own a framebuffer-sized or larger buffer and suppress the same clear, so they are alternatives, never complements
+- **It removes the background draw, not the present:** while scrolling every cell is dirty, so `present()` still sends the full frame and the win is `dwork` headroom, not FPS
 
 ---
 

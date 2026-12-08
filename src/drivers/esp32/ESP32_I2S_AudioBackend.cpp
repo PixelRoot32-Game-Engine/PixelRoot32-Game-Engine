@@ -33,8 +33,17 @@ namespace pixelroot32::drivers::esp32 {
     ESP32_I2S_AudioBackend::~ESP32_I2S_AudioBackend() {
         if (audioTaskHandle) {
             vTaskDelete(audioTaskHandle);
+            audioTaskHandle = nullptr;
         }
+#if defined(PIXELROOT32_I2S_LEGACY_DRIVER)
         i2s_driver_uninstall(I2S_NUM_0);
+#elif defined(PIXELROOT32_I2S_STD_DRIVER)
+        if (txHandle_) {
+            i2s_channel_disable(txHandle_);
+            i2s_del_channel(txHandle_);
+            txHandle_ = nullptr;
+        }
+#endif
     }
 
     void ESP32_I2S_AudioBackend::init(pixelroot32::audio::AudioEngine* engine, const pixelroot32::platforms::PlatformCapabilities& caps) {
@@ -72,6 +81,7 @@ namespace pixelroot32::drivers::esp32 {
         const int dmaBufCount = std::clamp(blockSize / kDmaBufLenSamples, 2, 8);
 
         // I2S Configuration
+#if defined(PIXELROOT32_I2S_LEGACY_DRIVER)
         i2s_config_t i2s_config = {
             .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
             .sample_rate = (uint32_t)sampleRate,
@@ -105,6 +115,53 @@ namespace pixelroot32::drivers::esp32 {
             log("Failed to set I2S pins: %d", err);
             return;
         }
+#elif defined(PIXELROOT32_I2S_STD_DRIVER)
+        // Same ring as the legacy path: `dma_frame_num` frames per descriptor.
+        // i2s_get_buf_size() multiplies the frame count by the active slot
+        // count, and a mono slot leaves exactly one active slot, so each buffer
+        // holds `kDmaBufLenSamples` samples - the legacy `dma_buf_len`.
+        i2s_chan_config_t chanConfig = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+        chanConfig.dma_desc_num = (uint32_t)dmaBufCount;
+        chanConfig.dma_frame_num = (uint32_t)kDmaBufLenSamples;
+        chanConfig.auto_clear_after_cb = true;
+
+        esp_err_t err = i2s_new_channel(&chanConfig, &txHandle_, nullptr);
+        if (err != ESP_OK) {
+            log("Failed to create I2S channel: %d", err);
+            return;
+        }
+
+        i2s_std_config_t stdConfig = {
+            .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG((uint32_t)sampleRate),
+            .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+            .gpio_cfg = {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = (gpio_num_t)bclkPin,
+                .ws = (gpio_num_t)wclkPin,
+                .dout = (gpio_num_t)doutPin,
+                .din = I2S_GPIO_UNUSED,
+                .invert_flags = {},
+            },
+        };
+        // Legacy I2S_CHANNEL_FMT_ONLY_RIGHT: samples travel on the right slot.
+        stdConfig.slot_cfg.slot_mask = I2S_STD_SLOT_RIGHT;
+
+        err = i2s_channel_init_std_mode(txHandle_, &stdConfig);
+        if (err != ESP_OK) {
+            log("Failed to configure I2S standard mode: %d", err);
+            i2s_del_channel(txHandle_);
+            txHandle_ = nullptr;
+            return;
+        }
+
+        err = i2s_channel_enable(txHandle_);
+        if (err != ESP_OK) {
+            log("Failed to enable I2S channel: %d", err);
+            i2s_del_channel(txHandle_);
+            txHandle_ = nullptr;
+            return;
+        }
+#endif
 
         // Create audio task pinned to core specified by capabilities
         xTaskCreatePinnedToCore(
@@ -144,14 +201,21 @@ namespace pixelroot32::drivers::esp32 {
             engineInstance->generateSamples(renderBuffer_, blockSize);
             const int64_t renderUs = esp_timer_get_time() - renderStartUs;
 
-            // Write to I2S (blocking if DMA is full).
-            // portMAX_DELAY is deliberate and is the pacing mechanism (S13):
-            // a timeout here would turn a late producer into dropped samples,
-            // creating the very defect the underrun counter measures.
+            // Write to I2S (blocking if DMA is full). Blocking is deliberate
+            // and is the pacing mechanism (S13): a timeout here would turn a
+            // late producer into dropped samples, creating the very defect the
+            // underrun counter measures. The legacy driver blocks on
+            // portMAX_DELAY; the std driver takes milliseconds, so it gets the
+            // one-second bound above, far longer than any block.
             bytesWritten = 0;
             const int64_t writeStartUs = esp_timer_get_time();
+#if defined(PIXELROOT32_I2S_LEGACY_DRIVER)
             const esp_err_t err = i2s_write(I2S_NUM_0, renderBuffer_, blockBytes,
                                            &bytesWritten, portMAX_DELAY);
+#elif defined(PIXELROOT32_I2S_STD_DRIVER)
+            const esp_err_t err = i2s_channel_write(txHandle_, renderBuffer_, blockBytes,
+                                                   &bytesWritten, kWriteTimeoutMs);
+#endif
             const int64_t writeUs = esp_timer_get_time() - writeStartUs;
 
             // S13: with a one-block DMA ring a healthy write blocks for most of

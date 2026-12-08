@@ -38,9 +38,9 @@ default `0`) uses the ESP-NOW support that ships with the ESP32 Arduino core:
 - **Verification:** ESP32-C3 is verified by build (both `examples/esp_now`
   environments). There is no ESP32 hardware in CI, so RF behavior, latency and
   heap are validated manually with the example's checklist.
-- **Arduino core:** 2.0.17 and 3.3.12 are verified; 3.x builds through a
-  compile-time callback shim, and the CI examples matrix compiles it on
-  `esp32c3`.
+- **Arduino core:** 2.0.17, 3.3.12 and 4.0.0 are built by the CI examples
+  matrix; 3.x and 4.x build through a compile-time callback shim, and 4.0.0
+  (IDF 6.1) is compiled on `esp32dev` and `esp32c3`.
 
 See [Networking subsystem](../architecture/networking-subsystem.md) and the
 [Networking guide](networking.md).
@@ -347,8 +347,15 @@ For detailed configuration examples, see [Global Configuration](https://docs.pix
 
 ### Audio Capabilities
 
-- **DAC Output:** 8-bit, direct GPIO drive (PAM8302A recommended)
-- **I2S Output:** 16-bit, external DAC required
+- **DAC Output:** 8-bit, direct GPIO drive (PAM8302A recommended). The DAC
+  backend runs through the legacy I2S built-in-DAC mode, which ESP-IDF 6 removed
+  (Arduino core 4.0.0), so it builds on Arduino core 2.x and 3.x (IDF 4.4/5.x,
+  where the header is deprecated but present) and is unavailable on 4.0.0. Use
+  I2S there.
+- **I2S Output:** 16-bit, external DAC required. The backend selects the legacy
+  `driver/i2s.h` on IDF < 5 and the channel-based `driver/i2s_std.h` on IDF >= 5
+  (Arduino core 4.0.0), with the same mono-right output and the same
+  block-derived DMA ring.
 - **Sample Rate:** 44.1kHz (configurable)
 - **Latency:** <5ms typical
 
@@ -359,7 +366,9 @@ For detailed configuration examples, see [Global Configuration](https://docs.pix
 ### DAC Audio Not Working
 
 **Symptoms:** No sound output on GPIO 25/26
-**Likely Cause:** Using ESP32 variant without DAC (S3, C3, S2, C6)
+**Likely Cause:** Using ESP32 variant without DAC (S3, C3, S2, C6), or Arduino
+core 4.0.0 (IDF 6.1), where the legacy built-in-DAC I2S mode no longer exists
+and `PIXELROOT32_USE_DAC_AUDIO` stays undefined
 **Solution:** Switch to I2S audio with external amplifier
 
 ### Compilation Errors with Float
@@ -417,6 +426,8 @@ For detailed configuration examples, see [Global Configuration](https://docs.pix
 
 ```cpp
 #include "platforms/PlatformCapabilities.h"
+#include "platforms/EngineConfig.h"   // pixelroot32::platforms::config::HasFPU
+#include "math/Scalar.h"              // math::Scalar, math::USE_FIXED_POINT
 
 auto caps = pixelroot32::platforms::PlatformCapabilities::detect();
 
@@ -425,10 +436,17 @@ if (caps.hasDualCore) {
     xTaskCreatePinnedToCore(audioTask, "Audio", 4096, nullptr, 5, nullptr, caps.audioCoreId);
 }
 
-if (!caps.hasFPU) {
-    // Use Fixed16-friendly algorithms
-    useFixedPointOptimizations();
-}
+// FPU presence is a compile-time target property, not a runtime capability, so
+// it is not a PlatformCapabilities field. `config::HasFPU` mirrors
+// PR32_HAS_FPU_MACRO: ESP32, ESP32-S3, ESP32-P4 and native builds have a
+// hardware FPU; the ESP32-C series and the S2 do not. `math::Scalar` is
+// `float` where it exists and `Fixed16` where it does not, so the choice is
+// made by the type rather than by a runtime branch.
+static_assert(pixelroot32::math::USE_FIXED_POINT ==
+              !pixelroot32::platforms::config::HasFPU);
+
+// The fixed-point helpers remain available by name on every target:
+pixelroot32::math::Fixed16 fixed = pixelroot32::math::Fixed16(42);
 
 // Check modular compilation status
 #if PIXELROOT32_ENABLE_AUDIO
@@ -438,8 +456,7 @@ if (!caps.hasFPU) {
 #endif
 
 #if PIXELROOT32_ENABLE_PHYSICS
-    // Physics system available
-    auto& collisionSystem = scene.getCollisionSystem();
+    // Physics system available: every Scene owns a protected CollisionSystem.
     collisionSystem.update();
 #endif
 ```

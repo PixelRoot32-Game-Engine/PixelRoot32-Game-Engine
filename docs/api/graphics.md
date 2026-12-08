@@ -8,6 +8,7 @@
 > - `include/graphics/Font.h`, `include/graphics/FontManager.h`
 > - `include/graphics/StaticTilemapLayerCache.h`
 > - `include/graphics/StaticLayerSnapshot.h`
+> - `include/graphics/ScrollingLayerSnapshot.h`
 > - `include/graphics/DirtyGrid.h`
 > - `include/graphics/TileAnimation.h`
 > - `include/graphics/DrawSurface.h`, `include/graphics/BaseDrawSurface.h`
@@ -56,7 +57,104 @@ Every entry point degrades to "unavailable" rather than failing: no buffer, a fa
 
 > **Correctness note:** `beginFrame()` sometimes clears the *entire* framebuffer — when the dirty grid is fully dirty, or when nothing moved on the previous frame. A per-cell restore after that would leave the static layers black outside the dirtied cells, so `Renderer` records whether its clear was selective and the snapshot falls back to a full copy when it was not.
 
+> **Scene-switch note:** a selective restore is only sound when the frame continues the previous frame. A scene switch breaks that — the previous frame's dirty marks belong to a different scene — so `Engine` tracks a scene generation and forces a full redraw on the first frame after `setCurrentScene()`/`pushScene()`/`popScene()`. That makes `beginFrame()` take its full-clear path, the warm snapshot restore copy the whole buffer, and `presentPartial()` send the whole frame. Steady-state frames leave the generation unchanged and keep banding, so a warm snapshot frame that only moves a dynamic actor still presents in bands. This is what lets a game use `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and a `StaticLayerSnapshot` without redrawing its static layer manually on scene entry.
+
 Reference consumer: [`graphics/iso_dungeon`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/iso_dungeon) in PixelRoot32-Demo-Projects.
+
+### Scroll-aware static layer snapshot (`ScrollingLayerSnapshot`)
+
+Requires `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1` (default `0`).
+
+`StaticLayerSnapshot` caches exactly one framebuffer, so its contract is "invalidate when the camera moves" and any pixel scroll throws it away. `ScrollingLayerSnapshot` caches the view **plus a margin on each axis**: the buffer represents the world rectangle around the captured view, one byte per pixel in the same 8bpp logical format as the framebuffer. A camera delta that stays inside the margin is a row copy out of the buffer instead of a full background redraw, and a delta just past the margin slides the buffer instead of recapturing it.
+
+#### Buffer and DRAM cost
+
+| Item | Value |
+|---|---|
+| Buffer | `(viewWidth + 2 × marginX) × (viewHeight + 2 × marginY)` bytes of internal DRAM, reserved with `std::malloc` |
+| Where | `allocateForLogicalSize()` / `allocateForRenderer()` in `Scene::init()` — never in the game loop |
+| Recommended margin | `ScrollingLayerSnapshot::kRecommendedMargin` = `16` px per axis |
+| Accepted margins | `0 ≤ margin ≤ view / 2` per axis, and not both `0`; a `0` on one axis is the horizontal- or vertical-only mode |
+| S3, 128×128, M=16 | 160×160 = **25,600 B** on top of the 16,384 B framebuffer |
+| ESP32 classic, 320×240 | **Not supported** (below) |
+
+The ESP32 classic at 320×240 cannot serve this pixel snapshot. After `Engine::init()` the largest contiguous block measured **59,380 B** (`maxAlloc`), while the smallest useful buffer at that view — 322×240 at `M=1`, horizontal only — is 77,280 B, and the view plus a symmetric margin of 16 is 95,744 B. `allocate...` therefore fails there and the scene keeps drawing its background as before. A source-level (tile-index) variant for that board is separate future work; this class does not implement it.
+
+#### Methods
+
+| Method | Contract |
+|---|---|
+| `allocateForLogicalSize(w, h, mx, my)`, `allocateForRenderer(renderer, mx, my)` | Reserves the buffer. `[[nodiscard]]`: `false` on invalid geometry or failed allocation, after which every call reports "unavailable" |
+| `capture(renderer, camX, camY, ctx)` | Cold capture, drawn in view-sized panels. Leaves the view on the framebuffer and marked dirty, with the incoming display offset restored |
+| `restore(renderer, camX, camY)` | Row copy of the view out of the buffer; marks the repainted `W×H` |
+| `recenter(renderer, camX, camY, ctx)` | Slides the buffer with `memmove` and redraws the exposed strip; same closing contract as `capture()` |
+| `canRestore(camX, camY)` | True when the camera delta fits the margin |
+| `invalidate()` | Forces the next `restore()` to report cold |
+| `isValid()`, `reservedByteCount()` | Capture state, and the bytes reserved — the DRAM line the scene declares |
+| `adviseFramebufferBeforeBeginFrame(renderer, camX, camY)` | Suppresses the `beginFrame()` clear on the frames `restore()` will cover |
+| `clear()` | Releases the buffer |
+
+#### Camera delta rule
+
+`Δ = camera − capture camera`, integer, evaluated per axis:
+
+| `\|Δ\|` | Caller does | Cost |
+|---|---|---|
+| `0` … `M` (delta 0 included) | `restore()` | one copy per view row, nothing drawn |
+| `M + 1` … `2 × M` | `recenter()` | `memmove` plus up to two strip draws per axis, four on a diagonal |
+| more than `2 × M` | `capture()` | up to four view-sized panel draws (2 per axis), each preceded by a clear of the logical framebuffer |
+
+`restore()` returns `false` outside the margin. `recenter()` returns `false` both inside the margin (that is `restore()`'s case) and beyond `2 × M` (that is `capture()`'s); both are branch selectors, not errors.
+
+#### Caller idiom
+
+```cpp
+// Scene::adviseFramebufferBeforeBeginFrame(), before Renderer::beginFrame().
+scrolling_.adviseFramebufferBeforeBeginFrame(renderer, cameraX, cameraY);
+
+// Scene::draw(), after beginFrame(), before anything dynamic. `drawStaticLayers`
+// is the scene's `static void (void*, Renderer&)` callback.
+const ScrollingLayerDrawContext ctx{this, &Scene::drawStaticLayers};
+if (!scrolling_.restore(renderer, cameraX, cameraY) &&
+    !scrolling_.recenter(renderer, cameraX, cameraY, ctx) &&
+    !scrolling_.capture(renderer, cameraX, cameraY, ctx)) {
+    // Not allocated (classic 320x240, a driver with no 8bpp framebuffer), or
+    // the capture failed: draw the static layer with the normal path, exactly
+    // as before the flag existed. Every method above reports false in that
+    // state, so the layer is never simply missing.
+    drawMyStaticLayers(renderer);
+}
+// Dynamic actors draw on top, exactly as they did without the snapshot.
+```
+
+The static layers are drawn through `ScrollingLayerDrawContext` — a `void* user` plus a `void (*drawStaticLayers)(void*, Renderer&)` function pointer — and only when capturing or recentring. The class never draws anything itself and never needs to know what it caches.
+
+#### Invalidation is the caller's job
+
+The buffer stores 8bpp palette indices, so anything that changes what the same world coordinate draws makes it stale, and the class cannot detect any of it:
+
+- a palette change after the capture;
+- a `runtimeMask` change that hides or reveals tiles;
+- a tile animation stepping inside the captured region;
+- a scene change, meaning a different static layer.
+
+Call `invalidate()` for each. The class detects only geometry: a logical resolution change since allocation makes `capture()`/`restore()`/`recenter()` refuse, and a camera delta outside the supporting range makes `restore()` or `recenter()` refuse so the caller captures.
+
+#### First frame after capture or recenter is a full present
+
+Both leave the view on the framebuffer and mark the whole `W×H` in the dirty grid, so the caller keeps the usual "static → capture → dynamic" order with no repair step. The declared consequence is that the frame after either one is a full present.
+
+#### What it buys, and what it does not
+
+It removes the per-frame background draw, not the present: while the camera scrolls every cell changes, so the dirty grid stays fully dirty and `present()` still sends the whole frame. On a bus-bound panel the gain is CPU headroom for physics, audio or more entities — not FPS. A camera that oscillates around `M + 1` recenters almost every frame and is the bad case this class does not fix.
+
+#### One snapshot mechanism per scene
+
+`ScrollingLayerSnapshot`, `StaticLayerSnapshot` and `StaticTilemapLayerCache` cache the same framebuffer and suppress the same `beginFrame()` clear. They are alternatives, never complements.
+
+#### Flag off
+
+With `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=0` the class is still declared and every method is a no-op, or returns `false`/`0`, so a caller compiles unchanged; the implementation is `#if`-compiled out of the translation unit and behavior is identical to before the feature existed. `Renderer::markScrollingSnapshotRect()` — the dirty-mark entry the class uses after it repaints outside the draw paths — is declared only while the flag is on.
 
 ## Key Concepts
 
@@ -169,9 +267,13 @@ The Dirty Region System provides selective framebuffer clearing to reduce unnece
 
 - **Debug overlay** (`setDebugDirtyCellOverlay`): Visualizes dirty cells on screen for debugging. Requires `PIXELROOT32_DEBUG_MODE=1`.
 
-- **Compile flag**: `PIXELROOT32_ENABLE_DIRTY_REGIONS` (default: disabled). RAM cost: `2 × ceil(cols × rows / 8)` bytes — 60 bytes for 120×120, 226 bytes for 240×240.
+- **Compile flag**: `PIXELROOT32_ENABLE_DIRTY_REGIONS` (default: disabled). RAM cost: both buffers together, with each cell row padded to a whole byte — 60 bytes for 120×120, 240 for 240×240, 300 for 320×240.
 
 > **Tip:** Use `LayerType::Static` for backgrounds that don't change—avoids unnecessary dirty cell marking.
+
+### Partial Present
+
+`PIXELROOT32_ENABLE_PARTIAL_PRESENT` (default `0`) sends only the rows the frame touched. `Renderer::presentPartial()` builds at most 8 row bands (`PresentBands::kMaxBands`) from the union of the current frame's marks and the previous frame's, then the driver opens one address window per band. It falls back to a full frame when the bands cover `kFullFrameThreshold` (0.75) or more of the frame height, when the grid is fully dirty, or when nothing was marked, and it is refused on any frame that drew a `LayerType::Static` tilemap layer. It requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1` (otherwise it is a silent no-op), needs a row-addressable driver (`TFT_eSPI_Drawer`), and adds no RAM.
 
 ### Tile Attribute System
 
@@ -263,6 +365,7 @@ See [Scene Management Guide](../guide/scenes.md#level-transitions-built-in) for 
 - `Camera2D` → `include/graphics/Camera2D.h`
 - `CameraEffectsSystem` → `include/graphics/CameraEffects.h`
 - `TransitionEffect` → `include/graphics/TransitionEffect.h`
+- `ScrollingLayerSnapshot`, `ScrollingLayerDrawContext` → `include/graphics/ScrollingLayerSnapshot.h`
 - `Color`, `PaletteType` → `include/graphics/Color.h`
 - `Font`, `FontManager` → `include/graphics/FontManager.h`
 - `Sprite`, `TileMap` → `include/graphics/Renderer.h`

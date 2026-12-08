@@ -6,6 +6,8 @@
 
 #include <cstdint>
 
+#include "graphics/PresentBands.h"
+
 namespace pixelroot32::graphics {
 
 /**
@@ -252,6 +254,35 @@ public:
      * @return false if the application should quit, true otherwise.
      */
     virtual bool processEvents() { return true; }
+
+    /**
+     * @brief Sends only the given runs of rows to the physical display.
+     *
+     * A partial present: the caller tracked which rows changed and passes the
+     * bands that still have to reach the panel, in logical (framebuffer) rows.
+     * It exists because the panel's SPI transfer, not the CPU, is what caps the
+     * frame rate on the ESP32 boards this engine targets: a frame whose dirty
+     * coverage is 4% of the height can leave 96% of the bus idle.
+     *
+     * The default implementation ignores the bands and presents the whole
+     * frame, which is always correct and is what a driver without row addressing
+     * must do. A driver that supports it maps the logical bands to its own rows
+     * (scaling included) and must keep the same present contract it has for
+     * sendBuffer(): a deferred tail flushed by the next call, and
+     * flushPendingTransfers() closing it.
+     *
+     * Presenting a *subset* is only correct when everything outside the bands is
+     * known to still be on the panel, so callers gate on that rather than on the
+     * bands alone (see Renderer::endFrame).
+     *
+     * @param spans Row runs in logical coordinates, half-open and increasing.
+     * @param count Number of entries in `spans`.
+     */
+    virtual void presentBands(const RowSpan* spans, int count) {
+        (void)spans;
+        (void)count;
+        sendBuffer();
+    }
 
     /**
      * @brief Swaps buffers (for double-buffered systems like SDL).

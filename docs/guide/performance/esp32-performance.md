@@ -40,7 +40,7 @@
 Reduces framebuffer clearing overhead by tracking which 8×8 pixel cells were actually drawn to in the previous frame, utilizing a **double dirty grid** pipeline.
 
 - **Benefit**: Replaces full-screen `memset` with targeted **selective row-run 8bpp clearing**. It skips untouched rows entirely and uses `__builtin_popcount` optimizations to quickly identify blocks of dirty cells.
-- **RAM cost**: 64–226 bytes (depends on resolution and cell size).
+- **RAM cost**: 60 bytes at 120×120, 240 at 240×240 and 300 at 320×240 — both buffers, with each cell row padded to a whole byte.
 - **When it pays off**: Games with mostly static backgrounds and small moving sprites.
 - **Profiling flag**: `PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING=1`
 - **Metric**: `dirty_ratio` — fraction of cells marked dirty. Good values are <0.5; >0.8 suggests full clear is cheaper.
@@ -73,6 +73,24 @@ build_flags =
 > **Reality check:** on a 240×240 panel at `SPI_FREQUENCY=40000000`, pushing one frame costs ~23 ms — the frame budget. CPU saved here does not become frame rate on its own; it becomes headroom to raise the SPI clock, enable 12-bit colour, or spend on game logic. Measure the bus before optimising the draw — see the **Display Bandwidth (TFT_eSPI)** section below, and [12-bit Color on the Wire](#12-bit-color-on-the-wire-rgb444) for the cheapest way to cut that 23 ms.
 
 See [`graphics/iso_dungeon`](https://github.com/PixelRoot32-Game-Engine/PixelRoot32-Demo-Projects/tree/main/graphics/iso_dungeon) in PixelRoot32-Demo-Projects for a working consumer.
+
+### Scroll-Aware Layer Snapshot (`PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT`)
+
+Keeps the static background of a **pixel-scrolling** room from being redrawn. The snapshot above must be invalidated the moment the camera moves, so a scrolling scene gets nothing from it; this one caches the view plus a margin per axis and serves small camera deltas out of the buffer.
+
+- **Benefit**: the background draw (`dwork`) disappears on frames whose camera delta fits the margin, and a delta one pixel past it slides the buffer (`memmove` plus up to two strip draws per axis, four on a diagonal) instead of recapturing. A cold capture is up to four view-sized background draws, each preceded by a logical framebuffer clear.
+- **RAM cost**: `(W + 2·Mx) × (H + 2·My)` bytes of internal DRAM per allocating scene — **25,600 B** at 128×128 with the recommended margin of 16, against a 16,384 B framebuffer. At 320×240 nothing fits: the smallest useful buffer (322×240 with `M=1`, horizontal only) is 77,280 B, while the measured contiguous-block ceiling after `Engine::init()` on the classic board is **59,380 B**. `allocate...` fails there and the scene draws as before; a tile-source variant for that board is future work, not this class.
+- **When it pays off**: a room that scrolls a few pixels per frame in one or both axes, with a background that is expensive to draw. Allocate in `Scene::init()`, never in the loop.
+- **When it does not**: a camera oscillating around `margin + 1`, which recenters almost every frame at the cost of up to two background draws per axis.
+- **What it does not buy**: FPS. While scrolling every cell is dirty, so the present still sends the full frame; the win is `dwork` headroom to spend on game logic.
+- **Flag off**: the class is still declared and every method is a no-op, or returns `false`/`0`, so callers compile unchanged and the implementation is compiled out of the translation unit.
+
+```ini
+build_flags =
+    -DPIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1
+```
+
+Usage and the full caller contract: [Rendering guide — ScrollingLayerSnapshot Integration](../rendering.md#scrollinglayersnapshot-integration).
 
 ### Single-Core Resource Contention (ESP32-C3)
 
@@ -112,6 +130,12 @@ The SPI panels in use do not run reliably above **40 MHz**, so a full-frame push
 | 240×320 | RGB444 | 115,200 | 23.04 ms | 43.4 FPS |
 
 > **Tip:** Lowering `LOGICAL_WIDTH`/`LOGICAL_HEIGHT` buys CPU time but **not** bus time — the scaler upscales to physical during scan-out, so the same number of bytes still goes out. Only `PHYSICAL_DISPLAY_WIDTH`/`HEIGHT` (letterboxing) or a narrower wire format shrink the transfer.
+
+### Partial Present
+
+`PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` is the lever that breaks the full-frame ceiling: it sends only the rows the frame touched instead of the whole window. Measured at 240 MHz on the classic board with `tools/render_baseline_probe`, enabling it moved `still` from 35.5 to 64.2 fps (115,200 to 53,760 bytes, dirty 0.21), `scroll` from 29.9 to 31.2 (bytes unchanged at 115,200, dirty 1.0) and `iso` from 31.1 to 42.1 (65,280 bytes, dirty 0.25); on the ESP32-S3 at 128×128 RGB565 the same probe went from 144.7 to 565.5 fps in `still` (32,768 to 7,405 bytes) and 116.3 to 178.0 in `iso` (20,480 bytes). At full coverage the feature is inert — the null test measured a median FPS delta of 0.000% and a present-time delta of -0.196% — so it costs nothing when it cannot help. It requires dirty regions, needs a row-addressable driver, and adds no RAM; see [Driver Layer](../../architecture/layer-drivers.md#tft_espi-driver).
+
+The byte savings do not follow the clock, but the payoff does. On the same classic board underclocked to 80 MHz, enabling partial present still cuts `still` from 115,200 to 53,760 bytes, yet fps only moves from 33.0 to 37.2 (+12.9%) and `iso` from 19.1 to 21.1 (+10.5%): once the 12-bit scaling cost is gone the present waits on DMA, and in `iso` the CPU draw dominates the frame. On a weaker CPU, partial present is necessary but not sufficient.
 
 ### Deferred DMA Wait
 
@@ -290,6 +314,5 @@ See [DisplayConfig / Engine](../../api/core.md#engine) and the architecture deep
 | [Platform Compatibility](../platform-compatibility.md) | Hardware matrix and feature support |
 | [Architecture Index](../../architecture/architecture-index.md) | Layer architecture and subsystem navigation |
 | [Rendering Guide](../rendering.md) | Core rendering pipeline |
-| [Configuration Reference](../../api/config.md) | Every build flag, including the TFT_eSPI display flags |
+| [Configuration Reference](../../api/config.md) | Build flags and their defaults, including the TFT_eSPI display flags |
 | [Driver Layer](../../architecture/layer-drivers.md) | TFT_eSPI driver internals and the shared SPI bus contract |
-| [ESP32 Performance Audit](../../performance-audit-esp32.md) | Full source audit with the bandwidth analysis behind these numbers |

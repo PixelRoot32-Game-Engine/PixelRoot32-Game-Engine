@@ -110,6 +110,24 @@ public:
      */
     bool isEmpty() const { return sceneCount == 0; }
 
+    /**
+     * @brief Monotonic counter bumped on every change to the scene stack
+     *        (setCurrentScene, pushScene, popScene).
+     *
+     * The renderer's selective clear/restore paths are only valid while a frame
+     * continues the previous frame's framebuffer. Swapping scenes breaks that:
+     * the previous frame's dirty marks belong to a different scene, so a
+     * selective `StaticLayerSnapshot` restore would repaint only those cells and
+     * the banded present would skip the rest of the new static layer. Engine
+     * reads this before `beginFrame()` and forces a full redraw on the first
+     * frame after a change, which makes the snapshot restore copy the whole
+     * buffer and present the whole frame. Steady-state frames leave it
+     * unchanged, so they keep their bands.
+     *
+     * @return A value that changes exactly when the scene stack changes.
+     */
+    uint32_t getSceneGeneration() const { return sceneGeneration_; }
+
     // =========================================================================
     // Scene Transition API
     // =========================================================================
@@ -199,6 +217,7 @@ public:
 private:
     Scene* sceneStack[pixelroot32::platforms::config::MaxScenes] = {nullptr};  ///< Fixed-size stack for scenes.
     int sceneCount = 0; ///< Current number of scenes in the stack.
+    uint32_t sceneGeneration_ = 0; ///< Bumped on every scene-stack change (see getSceneGeneration()).
 
     // -------------------------------------------------------------------------
     // Transition state

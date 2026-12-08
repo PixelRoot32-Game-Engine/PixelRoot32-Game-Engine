@@ -21,6 +21,7 @@
 #endif
 
 #include "graphics/BaseDrawSurface.h"
+#include "graphics/PresentBands.h"
 #if PIXELROOT32_TFT_12BIT_COLOR
 #include "graphics/Rgb444.h"
 #endif
@@ -177,11 +178,55 @@ public:
      */
     void flushPendingTransfers() override { waitForPendingDMA(); }
 
+    /**
+     * @brief Sends only the given logical row runs to the panel.
+     *
+     * Maps each band to physical rows (1:1, exact 2x, or through `yLUT` for an
+     * arbitrary scale), merges whatever lands adjacent, and pushes each band as
+     * its own address window with the same block pipeline, DMA deferral and
+     * profiling as a full frame. `sendBufferScaled()` is this with one band that
+     * covers everything.
+     *
+     * The deferred tail works exactly as before: the last block of the last band
+     * stays in flight, in the buffer `currentBuffer` does not point to, and is
+     * flushed by the next present or by `waitForPendingDMA()`.
+     *
+     * @param spans Logical row runs, half-open and increasing.
+     * @param count Number of entries in `spans`.
+     */
+    void presentBands(const pixelroot32::graphics::RowSpan* spans, int count) override;
+
 private:
+    /**
+     * @brief Maps logical bands onto physical rows, merging what is adjacent.
+     *
+     * A band that lands on no physical row (only possible when the scale is
+     * smaller than 1:1) is widened to the row its source sits in, so a changed
+     * pixel never goes unsent. Returns the number of bands written to `out`.
+     */
+    int mapLogicalBandsToPhysical(const pixelroot32::graphics::RowSpan* spans, int count,
+                                  pixelroot32::graphics::RowSpan* out, int maxOut) const;
+
+    /**
+     * @brief Scales physical rows [startY, endY) of the 8bpp sprite into @p dst.
+     *
+     * The single copy of the four conversion paths (picked by 12-bit colour,
+     * 1:1, exact 2x, arbitrary scale). The caller owns the pipeline: this only
+     * fills the buffer, it never touches the bus.
+     */
+    void scaleBlockInto(uint8_t* spriteBase, int startY, int endY, bool is2x, uint16_t* dst);
     TFT_eSPI tft;   ///< The underlying TFT_eSPI driver instance.
     TFT_eSprite spr; ///< The sprite used as a framebuffer.
 
     // Scaling support (batch sizes: PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK in PlatformDefaults.h)
+    /**
+     * False until init() has begun the SPI bus and the panel. DisplayConfig
+     * applies size, offset and rotation during static initialization, before
+     * any bus exists, so setRotation() must only store the value until then:
+     * Arduino core 4.x asserts in SPIClass::beginTransaction() when called on
+     * a bus that was never begun.
+     */
+    bool hardwareReady_ = false;
     int activeLinesPerBlock = PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK; ///< Set during init from buildScaleLUTs()
     uint16_t* lineBuffer[2] = {nullptr, nullptr}; ///< Double buffer for DMA line transfer
     uint8_t currentBuffer = 0;                    ///< Current buffer index (0 or 1); alternates ACROSS frames, never reset
