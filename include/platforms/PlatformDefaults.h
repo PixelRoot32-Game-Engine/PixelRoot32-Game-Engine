@@ -452,7 +452,13 @@
 // Internal DAC (GPIO 25/26) exists only on classic ESP32.
 // NOT available on: ESP32-S3, ESP32-C3, ESP32-S2, ESP32-C6
 // Override: -D PIXELROOT32_NO_DAC_AUDIO to disable on classic ESP32.
-#if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_IDF_TARGET_ESP32) && !defined(PIXELROOT32_NO_DAC_AUDIO)
+//
+// The backend pushes samples through the legacy I2S built-in-DAC mode, which
+// ESP-IDF 5 removed. On cores that no longer ship `driver/i2s.h` it stays off
+// until it is ported to `driver/dac_continuous.h`; defining
+// PIXELROOT32_USE_DAC_AUDIO by hand there is a compile error in the header.
+#if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_IDF_TARGET_ESP32) \
+    && !defined(PIXELROOT32_NO_DAC_AUDIO) && __has_include(<driver/i2s.h>)
 #define PIXELROOT32_USE_DAC_AUDIO 1
 #endif
 
