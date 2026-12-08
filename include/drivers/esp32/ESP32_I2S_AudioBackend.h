@@ -10,7 +10,21 @@
 
 #include "audio/AudioBackend.h"
 #include "audio/AudioConfig.h"
+
+// Two ESP-IDF I2S drivers carry the same backend. IDF < 5 ships the legacy
+// `driver/i2s.h`; IDF 5 introduced the channel-based `driver/i2s_std.h`, and
+// IDF 6 removed the legacy header entirely. Detect by what the core provides
+// instead of by a version number, so a downstream pin decides it too.
+#if __has_include(<driver/i2s.h>)
 #include <driver/i2s.h>
+#define PIXELROOT32_I2S_LEGACY_DRIVER 1
+#elif __has_include(<driver/i2s_std.h>)
+#include <driver/i2s_std.h>
+#define PIXELROOT32_I2S_STD_DRIVER 1
+#else
+#error "PixelRoot32: no ESP-IDF I2S driver header found. Define PIXELROOT32_NO_I2S_AUDIO to build without the I2S backend."
+#endif
+
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <atomic>
@@ -91,6 +105,16 @@ namespace pixelroot32::drivers::esp32 {
         static constexpr int kDmaBufLenSamples = 128;
         /** S13: the first iterations fill the ring, so they are not counted. */
         static constexpr uint32_t kUnderrunWarmupIterations = 10;
+#if defined(PIXELROOT32_I2S_STD_DRIVER)
+        /**
+         * `i2s_channel_write` takes milliseconds, not ticks. One block is at
+         * most a few tens of milliseconds, so one second never expires on a
+         * healthy ring and still bounds a wedged DMA.
+         */
+        static constexpr uint32_t kWriteTimeoutMs = 1000;
+        /** IDF >= 5 TX channel; the legacy driver addresses I2S_NUM_0 directly. */
+        i2s_chan_handle_t txHandle_ = nullptr;
+#endif
 
         int bclkPin;
         int wclkPin;
