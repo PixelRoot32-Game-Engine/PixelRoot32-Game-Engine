@@ -39,20 +39,21 @@ The engine follows a scene-based architecture inspired by **Godot Engine**, feat
 
 ## 🧠 Engine Philosophy
 
-PixelRoot32 is a one-person project. I come from mobile development, not
-electronics, and it started from curiosity and a long affection for 90s games.
+PixelRoot32 is a one-person project. I am not an electronics engineer, and there is no team behind it: it grew out of curiosity and a long affection for 90s
+retro games, with plenty of experimentation along the way.
 
-I use AI as a coding assistant across the engine. The design and the architecture
-are mine, and so are the calls about what ships. The assistant speeds up
-implementation and documentation, and writes a good share of the tests.
+I come from mobile development and had very little C++ when I started, so this has been a leap into embedded systems. What made it possible is how much
+knowledge is reachable today, AI-assisted tools included. It is still a project about exploring a field out of curiosity rather than formal specialization.
 
-A lightweight engine built on a few non-negotiables:
+PixelRoot32 is a personal exploration of what a small board can do when the constraints shape the design.
 
-- Determinism over convenience
-- No hidden costs (no runtime allocations, no magic)
-- Simplicity and explicit control
-- Performance as a core constraint
-- Retro-inspired design with modern practices
+At its core, the engine is built around a few simple ideas:
+
+- Determinism over convenience  
+- No hidden costs (no runtime allocations, no magic)  
+- Simplicity and explicit control  
+- Performance as a core constraint  
+- Retro-inspired design with modern practices  
 
 👉 Learn more: [Engine Philosophy](docs/philosophy/engine-philosophy.md)
 
