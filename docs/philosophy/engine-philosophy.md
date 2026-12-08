@@ -25,12 +25,12 @@ memory budget is the design brief.
 
 ## Core Principles
 
-* **Constraints drive design**Limited hardware is not a limitation, but a creative constraint that shapes better, simpler systems.
-* **Determinism over convenience**The engine favors predictable behavior over abstractions that hide complexity.
-* **No hidden costs**No runtime allocations, no implicit work — everything is explicit and under control.
-* **Simplicity over complexity**Systems are designed to be understandable, hackable, and transparent.
-* **Learning by building**PixelRoot32 is as much a learning journey as it is a game engine.
-* **Retro-inspired, not retro-limited**Inspired by 90s games, but built with modern tools and ideas.
+* **Constraints drive design**: limited hardware is not a limitation, but a creative constraint that shapes better, simpler systems.
+* **Determinism over convenience**: the engine favors predictable behavior over abstractions that hide complexity.
+* **No hidden costs**: no runtime allocations and no implicit work. Everything is explicit and under control.
+* **Simplicity over complexity**: systems are designed to be understandable, hackable and transparent.
+* **Learning by building**: PixelRoot32 is as much a learning journey as it is a game engine.
+* **Retro-inspired, not retro-limited**: inspired by 90s games, but built with modern tools and ideas.
 
 ---
 
