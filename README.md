@@ -173,7 +173,7 @@ To use PixelRoot32 in your own project, add the following to the `lib_deps` opti
 
 ```ini
 lib_deps =
-    gperez88/PixelRoot32-Game-Engine@^1.16.0
+    gperez88/PixelRoot32-Game-Engine@^1.17.0
 ```
 
 PlatformIO will automatically download and install the library and its dependencies during the next build — including the shared [PixelRoot32-APU](https://registry.platformio.org/libraries/gperez88/PixelRoot32-APU) synthesis core (also used by the PixelRoot32 Tool Suite).
@@ -243,9 +243,9 @@ To ensure high performance on ESP32, PixelRoot32 enforces strict development pat
 
 ## 🕒 Changelog
 
-## Unreleased
+## 1.17.0
 
-A minor release: **the 2D render baseline**. Per-frame render telemetry, opt-in row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, the dirty-grid partial-cell fix and a non-blocking logger. It also ships the `examples/camera` off/on harness for the classic ILI9341 and the S3 ST7735 test boards.
+A minor release: **the 2D render baseline and the opt-in scroll-aware static layer snapshot**. Per-frame render telemetry, opt-in row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, the dirty-grid partial-cell fix and a non-blocking logger, plus the `examples/camera` off/on harness for the classic ILI9341 and the S3 ST7735 test boards. It also adds the debug pixel counter (`PIXELROOT32_ENABLE_PIXEL_COUNTER`), the `ScrollingLayerSnapshot` (`PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT`, S3 128x128), and restores Arduino core 4.0.0 (IDF 6.1) builds: tagged TFT_eSPI fork, `i2s_std` audio path, DAC guard and the display init-order fix. Every feature flag defaults to off, so behavior and binary are unchanged without them.
 
 Full changelog: [CHANGELOG.md](CHANGELOG.md)
 

@@ -10,7 +10,9 @@ Full roadmap for PixelRoot32 Game Engine — planned, in-progress and completed 
   - per-character text reveal and per-character sound;
   - a text ID table for localization, with scripts authored in the Tool Suite.
 
-## Completed Features ✅
+## Completed Features
+
+- **2D render baseline and scroll-aware snapshot**: per-frame render telemetry with `tools/render_baseline_probe`, an opt-in partial present by row bands (`PIXELROOT32_ENABLE_PARTIAL_PRESENT`), a scene-change full redraw that keeps the static snapshot correct under partial present, a non-blocking logger, the debug pixel counter (`PIXELROOT32_ENABLE_PIXEL_COUNTER`) and the opt-in `ScrollingLayerSnapshot` (`PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT`, S3 128x128; the classic 320x240 cannot allocate the buffer). Shipped in [1.17.0](../CHANGELOG.md); the same release builds on Arduino core 4.0.0 (IDF 6.1). ✅
 
 - ✅ **Persistence (Save/Load)**: the optional `pixelroot32::persistence` module (`PIXELROOT32_ENABLE_PERSISTENCE`, default off) separates storage models from media. `IKeyValueStore` (settings) and `ISlotStore` (save slots) ship with NVS adapters on ESP32, an opt-in microSD slot adapter (`SdSlotStore`, `PIXELROOT32_ENABLE_SD_STORAGE`), host-file adapters on native and memory adapters for tests, plus a CRC-checked record envelope and `PersistenceService`; see the [persistence guide](guide/persistence.md). The module shipped in [1.14.0](../CHANGELOG.md); the microSD adapter shipped in [1.16.0](../CHANGELOG.md).
 

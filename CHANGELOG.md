@@ -2,12 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-# Unreleased
+# 1.17.0
 
-A minor release: the 2D render baseline and the opt-in scroll-aware static layer snapshot. Per-frame render telemetry, optional row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, a logger that never blocks the frame loop, and a snapshot that survives a scrolling camera. It also restores
-toolchain compatibility: the engine builds on Arduino core 4.0.0 (IDF 6.1)
-again, and the TFT_eSPI dependency is pinned to a tagged fork instead of a
-moving branch.
+A minor release: the 2D render baseline and the opt-in scroll-aware static layer snapshot. Per-frame render telemetry, optional row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, a logger that never blocks the frame loop, and a snapshot that survives a scrolling camera. It also restores toolchain compatibility: the engine builds on Arduino core 4.0.0 (IDF 6.1) again, and the TFT_eSPI dependency is pinned to a tagged fork instead of a moving branch.
 
 ### Added
 
