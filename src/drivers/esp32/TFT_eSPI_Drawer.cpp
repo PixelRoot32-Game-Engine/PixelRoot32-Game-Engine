@@ -145,6 +145,8 @@ void pr32::drivers::esp32::TFT_eSPI_Drawer::init() {
 
     log("[TFT_eSPI_Drawer] Initialization complete.");
 
+    hardwareReady_ = true;
+
     pixelroot32::drivers::esp32::registerTftForXpt2046Touch(&tft);
 
     // Touch reads share the SPI bus with the display, so the bridge must be able
@@ -166,6 +168,15 @@ void pr32::drivers::esp32::TFT_eSPI_Drawer::setRotation(uint16_t rot) {
     
     if constexpr (pixelroot32::platforms::config::EnableProfiling) {
         log("[TFT_eSPI_Drawer] Rotation set to %d (%d degrees)", rotation, rotation * 90);
+    }
+
+    // DisplayConfig applies the rotation during static initialization, before
+    // init() has begun the SPI bus. Talking to the panel there works on
+    // Arduino core 2.x but asserts in SPIClass::beginTransaction() on 4.x, so
+    // the hardware call waits: init() programs the stored rotation right after
+    // tft.init().
+    if (!hardwareReady_) {
+        return;
     }
 
     if (tft.getRotation() != rotation) {

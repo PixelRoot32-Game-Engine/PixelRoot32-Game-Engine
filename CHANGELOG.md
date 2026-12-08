@@ -4,7 +4,10 @@ All notable changes to this project will be documented in this file.
 
 # Unreleased
 
-A minor release: the 2D render baseline and the opt-in scroll-aware static layer snapshot. Per-frame render telemetry, optional row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, a logger that never blocks the frame loop, and a snapshot that survives a scrolling camera.
+A minor release: the 2D render baseline and the opt-in scroll-aware static layer snapshot. Per-frame render telemetry, optional row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, a logger that never blocks the frame loop, and a snapshot that survives a scrolling camera. It also restores
+toolchain compatibility: the engine builds on Arduino core 4.0.0 (IDF 6.1)
+again, and the TFT_eSPI dependency is pinned to a tagged fork instead of a
+moving branch.
 
 ### Added
 
@@ -23,6 +26,12 @@ A minor release: the 2D render baseline and the opt-in scroll-aware static layer
 * **The dirty grid covers a partial edge cell**: `DirtyGrid::init` rounds the cell count up, so a logical width that is not a multiple of eight no longer leaves the right/bottom strip out of the selective clear and the partial present.
 
 * **The logger never blocks the frame loop**: on USB CDC `platformPrint` writes bounded chunks while `Serial.availableForWrite()` allows and drops the rest, while UART keeps whole lines. A host that stops reading no longer freezes the render loop.
+
+* **`examples` CI on Arduino core 4.0.0 (IDF 6.1)**: `platform = espressif32` is unpinned, and platform 9.0.0 now resolves Arduino core 4.0.0, which removed both the `VSPI_HOST`/`HSPI_HOST` aliases and the legacy `driver/i2s.h` driver. `Gperez88/TFT_eSPI` is patched to use `SPI2_HOST`/`SPI3_HOST` on IDF >= 5 and keep the legacy names below it, and is pinned to `v2.5.43-pr32.1` in `library.json` and `examples/apu_profiles`. `ESP32_I2S_AudioBackend` now selects the driver the core ships and uses either the legacy `i2s_*` API or the `i2s_std` channel API with the same mono-right output, the same block-derived DMA ring and the same blocking-write pacing.
+
+* **Internal DAC audio on Arduino core 4.0.0**: the backend uses the legacy I2S built-in-DAC mode, removed in IDF 6.1, so `PIXELROOT32_USE_DAC_AUDIO` is no longer defined on Arduino core 4.0.0 (IDF 6). Core 3.x still ships the deprecated legacy driver and keeps the backend, and forcing it on a core without that driver now fails with an explicit error.
+
+* **Boot on Arduino core 4.0.0**: `DisplayConfig` applies the rotation during static initialization, before any SPI bus exists. `TFT_eSPI_Drawer::setRotation()` now stores the value and defers the panel call to `init()`, which core 4.x requires - it asserted in `SPIClass::beginTransaction()` on a bus that was never begun. Arduino core 2.x behavior is unchanged.
 
 ### Documentation
 

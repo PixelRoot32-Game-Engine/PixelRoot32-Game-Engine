@@ -219,6 +219,14 @@ private:
     TFT_eSprite spr; ///< The sprite used as a framebuffer.
 
     // Scaling support (batch sizes: PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK in PlatformDefaults.h)
+    /**
+     * False until init() has begun the SPI bus and the panel. DisplayConfig
+     * applies size, offset and rotation during static initialization, before
+     * any bus exists, so setRotation() must only store the value until then:
+     * Arduino core 4.x asserts in SPIClass::beginTransaction() when called on
+     * a bus that was never begun.
+     */
+    bool hardwareReady_ = false;
     int activeLinesPerBlock = PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK; ///< Set during init from buildScaleLUTs()
     uint16_t* lineBuffer[2] = {nullptr, nullptr}; ///< Double buffer for DMA line transfer
     uint8_t currentBuffer = 0;                    ///< Current buffer index (0 or 1); alternates ACROSS frames, never reset

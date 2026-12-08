@@ -143,6 +143,7 @@ void MyScene::init() {
 
 - **ApuCore**: Synthesis, non-linear mixing, the output stage (profile-owned HPF chain and level trim), master bitcrush, post-mix hooks, sequencing, and the SPSC command queue live here. `DefaultAudioScheduler` and platform variants decide when `generateSamples` runs.
 - **ESP32 buffer notes**: the render block is `AudioConfig::blockSize`, a multiple of 128 samples capped at `PR32_AUDIO_MAX_BLOCK_SAMPLES` (1024) and validated by the backends in `init()`. Defaults are **512** samples on FPU platforms and **1024** on no-FPU platforms. The DMA ring is derived from it — `dma_buf_len = 128`, `dma_buf_count = clamp(blockSize / 128, 2, 8)` — which puts the objective latency at **23.2 ms** (dual-core) / **46.4 ms** (single-core) at 22 050 Hz and **16 / 32 ms** at 32 000 Hz. Internal DAC output uses I2S in `I2S_MODE_DAC_BUILT_IN` and follows the same derivation. A backend instance is **2 096 B** on `esp32dev`: give it file scope or heap, never a local in a small-stack task.
+- **ESP-IDF driver generation**: `ESP32_I2S_AudioBackend` picks its driver from the headers the core ships: `driver/i2s.h` (legacy, IDF < 5) or `driver/i2s_std.h` (channel API, IDF >= 5, including Arduino core 4.0.0 / IDF 6.1). Both paths keep the mono-right slot, the `128`-frame descriptor and the `clamp(blockSize / 128, 2, 8)` ring, and both block on the write as the pacing mechanism; the std path bounds that block at one second. The internal DAC backend has no IDF 6 equivalent (`I2S_MODE_DAC_BUILT_IN` was removed with the legacy driver), so `PIXELROOT32_USE_DAC_AUDIO` is not defined on Arduino core 4.0.0; defining it by hand there is a compile error. Core 3.x still ships the deprecated header and keeps the backend.
   Underruns are counted per iteration: a write that barely blocked (`writeUs < budgetUs / 10`, meaning the DMA ring was already empty) or that failed/came back short, after 10 warm-up iterations. `getUnderrunCount()`, `getWorstBlockUs()`, `getWorstRenderUs()` and `getWorstWriteUs()` expose the counters. Each figure is its own maximum, so the render cost is not `worstBlockUs - worstWriteUs`: the render time is measured directly around `generateSamples()`.
 - On **no-FPU** ESP32 (e.g. ESP32-C3), `ApuCore` uses an integer oscillator mirror, fixed-point HPF, and integer LFO to avoid soft-float in the inner loop.
 - **Noise / LFSR**: Deterministic everywhere (no `rand()`).
@@ -152,7 +153,7 @@ void MyScene::init() {
 | Flag / Concept | Default | Description |
 |----------------|---------|-------------|
 | `PIXELROOT32_ENABLE_AUDIO` | `1` | Enable/disable entire audio subsystem |
-| `PIXELROOT32_NO_DAC_AUDIO` | - | Disable internal DAC backend on classic ESP32 |
+| `PIXELROOT32_NO_DAC_AUDIO` | - | Disable internal DAC backend on classic ESP32. Automatic on Arduino core 4.0.0 (IDF 6.1), where the backend is unavailable |
 | `PIXELROOT32_NO_I2S_AUDIO` | - | Disable I2S audio backend |
 | `ApuCore::MAX_VOICES` | `8` | Synthesis voice pool size |
 | `SoundProfile` | `Legacy` | Character applied to every voice; `Nes` and `Famicom` also select their output stage and its level trim (`Hybrid` is a deprecated alias of `Famicom`). Set with `SET_SOUND_PROFILE` from the game thread |
