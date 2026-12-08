@@ -39,6 +39,12 @@ The engine follows a scene-based architecture inspired by **Godot Engine**, feat
 
 ## 🧠 Engine Philosophy
 
+PixelRoot32 is developed by a solo developer coming from mobile development,
+with AI as a coding assistant. The ideas, the architecture and the final
+decisions are human; the assistant accelerates implementation, documentation and
+tests. The project states this up front on purpose: it would rather be explicit
+about how it is built than let it be assumed.
+
 A lightweight engine built on a few non-negotiables:
 
 - Determinism over convenience
