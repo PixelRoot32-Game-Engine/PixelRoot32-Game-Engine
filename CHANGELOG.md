@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+# Unreleased
+
+Toolchain compatibility: the engine builds on Arduino core 4.0.0 (IDF 6.1)
+again, and the TFT_eSPI dependency is pinned to a tagged fork instead of a
+moving branch.
+
+### Fixed
+
+* **`examples` CI on Arduino core 4.0.0 (IDF 6.1)**: `platform = espressif32` is unpinned, and platform 9.0.0 now resolves Arduino core 4.0.0, which removed both the `VSPI_HOST`/`HSPI_HOST` aliases and the legacy `driver/i2s.h` driver. `Gperez88/TFT_eSPI` is patched to use `SPI2_HOST`/`SPI3_HOST` on IDF >= 5 and keep the legacy names below it, and is pinned to `v2.5.43-pr32.1` in `library.json` and `examples/apu_profiles`. `ESP32_I2S_AudioBackend` now selects the driver the core ships and uses either the legacy `i2s_*` API or the `i2s_std` channel API with the same mono-right output, the same block-derived DMA ring and the same blocking-write pacing.
+* **Internal DAC audio on Arduino core 4.0.0**: the backend uses the legacy I2S built-in-DAC mode, removed in IDF 6.1, so `PIXELROOT32_USE_DAC_AUDIO` is no longer defined there. Classic ESP32 with IDF < 5 is unchanged, and forcing the backend on a core without the legacy driver now fails with an explicit error.
+
 # 1.16.0
 
 A minor release: an opt-in microSD backend for the persistence module, plus build tooling: native builds resolve the host's SDL2 instead of committing per-OS flags, and the `native_test` environment builds and instruments coverage on macOS.
