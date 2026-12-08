@@ -116,9 +116,10 @@ namespace pixelroot32::drivers::esp32 {
             return;
         }
 #elif defined(PIXELROOT32_I2S_STD_DRIVER)
-        // Same ring as the legacy path: `dma_frame_num` frames per descriptor,
-        // one active slot (mono), so each buffer holds `kDmaBufLenSamples`
-        // samples. See i2s_get_buf_size() in esp_driver_i2s.
+        // Same ring as the legacy path: `dma_frame_num` frames per descriptor.
+        // i2s_get_buf_size() multiplies the frame count by the active slot
+        // count, and a mono slot leaves exactly one active slot, so each buffer
+        // holds `kDmaBufLenSamples` samples - the legacy `dma_buf_len`.
         i2s_chan_config_t chanConfig = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
         chanConfig.dma_desc_num = (uint32_t)dmaBufCount;
         chanConfig.dma_frame_num = (uint32_t)kDmaBufLenSamples;

@@ -454,7 +454,8 @@
 // Override: -D PIXELROOT32_NO_DAC_AUDIO to disable on classic ESP32.
 //
 // The backend pushes samples through the legacy I2S built-in-DAC mode, which
-// ESP-IDF 5 removed. On cores that no longer ship `driver/i2s.h` it stays off
+// ESP-IDF 6 removed (Arduino core 4.0.0). Core 3.x still ships the deprecated
+// header and keeps the backend. On cores that no longer ship `driver/i2s.h` it stays off
 // until it is ported to `driver/dac_continuous.h`; defining
 // PIXELROOT32_USE_DAC_AUDIO by hand there is a compile error in the header.
 #if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_IDF_TARGET_ESP32) \

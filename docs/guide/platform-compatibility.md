@@ -348,9 +348,10 @@ For detailed configuration examples, see [Global Configuration](https://docs.pix
 ### Audio Capabilities
 
 - **DAC Output:** 8-bit, direct GPIO drive (PAM8302A recommended). The DAC
-  backend runs through the legacy I2S built-in-DAC mode, which ESP-IDF 5
-  removed, so it is built only on Arduino core 2.x (IDF 4.4). Use I2S on 3.x and
-  4.x.
+  backend runs through the legacy I2S built-in-DAC mode, which ESP-IDF 6 removed
+  (Arduino core 4.0.0), so it builds on Arduino core 2.x and 3.x (IDF 4.4/5.x,
+  where the header is deprecated but present) and is unavailable on 4.0.0. Use
+  I2S there.
 - **I2S Output:** 16-bit, external DAC required. The backend selects the legacy
   `driver/i2s.h` on IDF < 5 and the channel-based `driver/i2s_std.h` on IDF >= 5
   (Arduino core 4.0.0), with the same mono-right output and the same

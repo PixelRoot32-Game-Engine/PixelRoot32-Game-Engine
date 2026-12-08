@@ -9,7 +9,7 @@
 #if defined(ARDUINO_ARCH_ESP32) && defined(PIXELROOT32_USE_DAC_AUDIO)
 
 #if !__has_include(<driver/i2s.h>)
-#error "PixelRoot32: PIXELROOT32_USE_DAC_AUDIO needs the legacy ESP-IDF I2S driver (IDF < 5). Define PIXELROOT32_NO_DAC_AUDIO, or use ESP32_I2S_AudioBackend."
+#error "PixelRoot32: PIXELROOT32_USE_DAC_AUDIO needs the legacy ESP-IDF I2S built-in-DAC mode, removed in IDF 6 (Arduino core 4.0.0). Remove the definition and use ESP32_I2S_AudioBackend."
 #endif
 
 #include "audio/AudioBackend.h"
