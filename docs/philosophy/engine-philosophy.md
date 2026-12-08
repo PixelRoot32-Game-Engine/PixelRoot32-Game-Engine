@@ -1,36 +1,25 @@
 # Engine Philosophy
 
-PixelRoot32 is a one-person project. I come from mobile development, not
-electronics, and there is no team behind it. It started from curiosity and a
-long affection for 90s games, and that is still what drives it.
+PixelRoot32 is a one-person project. I am not an electronics engineer, and there is no team behind it: it grew out of curiosity and a long affection for 90s
+retro games, with plenty of experimentation along the way.
 
-The first build ran on a Raspberry Pi Zero (PiGRRL Zero), with a small screen
-and very little memory. After that came small game experiments, Godot under the
-same constraints, and finally the ESP32, which turned out to be a much better
-game platform than its specs suggest.
+The journey started with a simple Raspberry Pi Zero project (PiGRRL Zero), exploring how far limited hardware could go. From there, the challenge evolved: rendering small games, experimenting with engines like Godot under constraints, and eventually discovering the ESP32 as a surprisingly capable platform for game development.
 
-I had almost no C++ when I began. Two things made the jump possible: how much
-material is reachable today, and AI assistants that answer questions at the
-speed I need them answered.
+I come from mobile development and had very little C++ when I started, so this has been a leap into a different domain. What made it possible is how much
+knowledge is reachable today, AI-assisted tools included. It is still a project about exploring a field out of curiosity rather than formal specialization.
 
-So yes, I use AI as a coding assistant across the engine. The design and the
-architecture are mine, and so are the calls about what ships. The assistant
-speeds up implementation and documentation, and writes a good share of the
-tests. I would rather say that plainly than let people guess.
-
-PixelRoot32 is a personal exploration of what a small board can do when the
-memory budget is the design brief.
+PixelRoot32 is a personal exploration of what a small board can do when the constraints shape the design.
 
 ---
 
 ## Core Principles
 
-* **Constraints drive design**: limited hardware is not a limitation, but a creative constraint that shapes better, simpler systems.
-* **Determinism over convenience**: the engine favors predictable behavior over abstractions that hide complexity.
-* **No hidden costs**: no runtime allocations and no implicit work. Everything is explicit and under control.
-* **Simplicity over complexity**: systems are designed to be understandable, hackable and transparent.
-* **Learning by building**: PixelRoot32 is as much a learning journey as it is a game engine.
-* **Retro-inspired, not retro-limited**: inspired by 90s games, but built with modern tools and ideas.
+* **Constraints drive design**Limited hardware is not a limitation, but a creative constraint that shapes better, simpler systems.
+* **Determinism over convenience**The engine favors predictable behavior over abstractions that hide complexity.
+* **No hidden costs**No runtime allocations, no implicit work — everything is explicit and under control.
+* **Simplicity over complexity**Systems are designed to be understandable, hackable, and transparent.
+* **Learning by building**PixelRoot32 is as much a learning journey as it is a game engine.
+* **Retro-inspired, not retro-limited**Inspired by 90s games, but built with modern tools and ideas.
 
 ---
 
