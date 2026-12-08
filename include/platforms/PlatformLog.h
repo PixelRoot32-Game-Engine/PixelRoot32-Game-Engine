@@ -17,36 +17,9 @@
  * @brief Platform-specific logging utilities.
  * This namespace provides logging functions that work across different platforms,
  * including ESP32 and native environments.
+ *
+ * Compatibility include only: the declarations live in core/Log.h and the
+ * definitions in platforms/PlatformLog.cpp. Do not redeclare levelToString() or
+ * platformPrint() here; a stale inline copy would shadow the real sink in every
+ * translation unit that includes this header.
  */
-namespace pixelroot32::core::logging
-{
-    /**
-     * @brief Converts a log level to its string representation.
-     * @param level The log level to convert.
-     * @return A string representation of the log level.
-     */
-    inline const char* levelToString(LogLevel level)
-    {
-        switch(level)
-        {
-            case LogLevel::Info:    return "[INFO] ";
-            case LogLevel::Warning: return "[WARN] ";
-            case LogLevel::Error:   return "[ERROR] ";
-        }
-        return "";
-    }
-
-    /**
-     * @brief Prints text to the platform-specific output.
-     * @param text The text to print.
-     */
-    inline void platformPrint(const char* text)
-    {
-    #ifdef ESP32
-        Serial.print(text);
-    #else
-        printf("%s", text);
-        fflush(stdout); // flush to avoid buffering when running native
-    #endif
-    }
-} // namespace pixelroot32::core::logging

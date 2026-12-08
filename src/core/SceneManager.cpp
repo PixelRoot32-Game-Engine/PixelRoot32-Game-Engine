@@ -33,12 +33,16 @@ namespace pixelroot32::core {
 
         sceneCount = 0;  // Clear previous scenes
         sceneStack[sceneCount++] = newScene;
+        // The next frame is not a continuation of the previous scene, so mark
+        // the stack changed: Engine forces a full redraw before beginFrame().
+        ++sceneGeneration_;
         newScene->init();
     }
 
     void SceneManager::pushScene(Scene* newScene) {
         if (sceneCount < pixelroot32::platforms::config::MaxScenes) {
             sceneStack[sceneCount++] = newScene;
+            ++sceneGeneration_;
             newScene->init();
         }
     }
@@ -46,6 +50,7 @@ namespace pixelroot32::core {
     void SceneManager::popScene() {
         if (sceneCount > 0) {
             sceneCount--;  // Remove top scene
+            ++sceneGeneration_;
         }
     }
 

@@ -178,8 +178,8 @@ public:
 
 **Features**:
 
-- Entity array (`MAX_ENTITIES = 32` default)
-- Render layer system (`MAX_LAYERS = 3` default)
+- Entity array (`MAX_ENTITIES = 64` default)
+- Render layer system (`MAX_LAYERS = 4` default)
 - Integrated `CollisionSystem`
 - Viewport culling
 - Optional `SceneArena` for custom allocators
@@ -491,8 +491,8 @@ flowchart TD
 
 | Component | Default Size | Configurable |
 |-----------|--------------|--------------|
-| Max Entities per Scene | 32 | `MAX_ENTITIES` |
-| Max Render Layers | 3 | `MAX_LAYERS` |
+| Max Entities per Scene | 64 | `MAX_ENTITIES` |
+| Max Render Layers | 4 | `MAX_LAYERS` |
 | Max Scene Stack | 8 | `MaxScenes` |
 | Physics Contacts | 128 | `PHYSICS_MAX_CONTACTS` |
 

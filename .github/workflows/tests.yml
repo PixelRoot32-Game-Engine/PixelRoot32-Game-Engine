@@ -46,6 +46,13 @@ jobs:
       run: |
         pio test -e native_test --verbose
 
+    # Separate step for the same reason: the pixel counter is compiled out of
+    # native_test, which is what proves the flag-off build is unchanged. This
+    # env is the only place its decoded/written assertions run.
+    - name: Run Tests (pixel counter enabled)
+      run: |
+        pio test -e native_test_pixel_counter --verbose
+
     # Separate step, not appended to the one above, so a failure names which
     # configuration broke. The env above proves the gameplay flags stay
     # behavior-inert when off; this one is the only place their functional
@@ -61,6 +68,13 @@ jobs:
       run: |
         pio test -e native_test_physics_rest --verbose
 
+    # Separate step for the same reason: the banded present is compiled out in
+    # native_test, so this is the only environment where the frames that have to
+    # refuse it are checked against panel pixels.
+    - name: Run Tests (banded present enabled)
+      run: |
+        pio test -e native_test_partial_present --verbose
+
     # Separate step for the same reason: native_test proves the networking
     # flag stays behavior-inert when off, while this environment is the only
     # one where the networking assertions actually run.
@@ -74,6 +88,14 @@ jobs:
     - name: Run Tests (persistence enabled)
       run: |
         pio test -e native_test_persistence --verbose
+
+    # native_test above compiles ScrollingLayerSnapshot with the flag off and
+    # runs its no-op branch, which is where the flag-off check lives. This step
+    # is the only place the flag-on assertions (allocation geometry and dirty
+    # marking) actually execute.
+    - name: Run Tests (scrolling layer snapshot enabled)
+      run: |
+        pio test -e native_test_scrolling_snapshot --verbose
 
     # Issue #273: the native SDL2 teardown suite initialises and quits SDL
     # itself, so it owns its process instead of sharing native_test's binary.

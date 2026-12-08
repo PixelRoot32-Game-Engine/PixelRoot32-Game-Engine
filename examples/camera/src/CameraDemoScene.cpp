@@ -260,6 +260,47 @@ void CameraDemoScene::update(unsigned long deltaTime) {
         jumpPressed = true;
     }
 
+#ifdef CAMERA_AUTOPAN
+    // Deterministic player for the P1 harness: the measurement boards are
+    // captured with no one at the pad, and the A/B needs both dirty regimes to
+    // recur on a known schedule. The 6 s cycle alternates scroll (high dirty)
+    // with idle (low dirty), so a 1 s profiler window can always be bucketed by
+    // regime, and both arms see exactly the same motion. Overrides only the
+    // derived inputs; the read path above is untouched.
+    const unsigned long autoPanMs = millis() % 6000UL;
+    int autoPhase;
+    if (autoPanMs < 2000UL) {
+        autoPhase = 0;
+    } else if (autoPanMs < 3000UL) {
+        autoPhase = 1;
+    } else if (autoPanMs < 5000UL) {
+        autoPhase = 2;
+    } else {
+        autoPhase = 3;
+    }
+
+    // One line per phase crossing, not per frame: the capture's 1 Hz FPS/driver
+    // rows are bucketed by these markers, and logging every frame would perturb
+    // the loop being measured.
+    static int lastAutoPhase = -1;
+    if (autoPhase != lastAutoPhase) {
+        static const char* const kPhaseNames[] = {
+            "scroll_right", "idle_after_right", "scroll_left", "idle_after_left"
+        };
+        pixelroot32::core::logging::log(
+            pixelroot32::core::logging::LogLevel::Info,
+            "# autopan phase=%s", kPhaseNames[autoPhase]);
+        lastAutoPhase = autoPhase;
+    }
+
+    switch (autoPhase) {
+        case 0:  moveDir = 1.0f;  break;   // 0-2 s: scroll right
+        case 2:  moveDir = -1.0f; break;   // 3-5 s: scroll left
+        default: moveDir = 0.0f;  break;   // 2-3 s and 5-6 s: idle
+    }
+    jumpPressed = false;
+#endif
+
     if (player) {
         player->setInput(moveDir, jumpPressed);
     }

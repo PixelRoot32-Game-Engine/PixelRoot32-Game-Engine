@@ -374,6 +374,54 @@ void test_scene_reinit_integration(void) {
     manager.update(16);
 }
 
+// =============================================================================
+// Scene generation (Engine uses it to force a full redraw after a scene switch)
+// =============================================================================
+
+void test_scene_manager_generation_tracks_stack_changes(void) {
+    SceneManager manager;
+    MockScene sceneA;
+    MockScene sceneB;
+
+    const uint32_t atStart = manager.getSceneGeneration();
+
+    manager.setCurrentScene(&sceneA);
+    const uint32_t afterSet = manager.getSceneGeneration();
+    TEST_ASSERT_TRUE_MESSAGE(afterSet != atStart,
+                             "setCurrentScene must bump the scene generation");
+
+    manager.pushScene(&sceneB);
+    const uint32_t afterPush = manager.getSceneGeneration();
+    TEST_ASSERT_TRUE_MESSAGE(afterPush != afterSet,
+                             "pushScene must bump the scene generation");
+
+    manager.popScene();
+    TEST_ASSERT_TRUE_MESSAGE(manager.getSceneGeneration() != afterPush,
+                             "popScene must bump the scene generation");
+}
+
+void test_scene_manager_generation_ignores_no_op_stack_changes(void) {
+    SceneManager manager;
+    MockScene scenes[pixelroot32::platforms::config::MaxScenes + 1];
+
+    for (int i = 0; i < pixelroot32::platforms::config::MaxScenes; ++i) {
+        manager.pushScene(&scenes[i]);
+    }
+    const uint32_t full = manager.getSceneGeneration();
+
+    // A push the fixed-size stack rejects changes nothing, so the generation
+    // must not move: a spurious bump would cost a full redraw on the next frame.
+    manager.pushScene(&scenes[pixelroot32::platforms::config::MaxScenes]);
+    TEST_ASSERT_EQUAL_UINT32(full, manager.getSceneGeneration());
+
+    while (!manager.isEmpty()) {
+        manager.popScene();
+    }
+    const uint32_t empty = manager.getSceneGeneration();
+    manager.popScene();  // Empty stack: no-op.
+    TEST_ASSERT_EQUAL_UINT32(empty, manager.getSceneGeneration());
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     
@@ -401,6 +449,10 @@ int main(int argc, char **argv) {
     
     // Re-init integration test
     RUN_TEST(test_scene_reinit_integration);
-    
+
+    // Scene generation (Engine full-redraw after a scene switch)
+    RUN_TEST(test_scene_manager_generation_tracks_stack_changes);
+    RUN_TEST(test_scene_manager_generation_ignores_no_op_stack_changes);
+
     return UNITY_END();
 }

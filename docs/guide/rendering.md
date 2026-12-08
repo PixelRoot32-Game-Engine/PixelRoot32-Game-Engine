@@ -488,7 +488,7 @@ build_flags =
 
 When using the Dirty Region pipeline, you must classify elements via the `LayerType` enum when drawing to optimize tracking:
 
-- **`LayerType::Static`**: For backgrounds or static HUD elements. They are drawn to the framebuffer but do **not** mark their corresponding cells as dirty, minimizing tracking overhead.
+- **`LayerType::Static`**: For backgrounds or static HUD elements. They are drawn to the framebuffer but do **not** mark their corresponding cells as dirty, minimizing tracking overhead. A frame that draws a Static tilemap layer is refused by partial present, so that frame presents whole.
 - **`LayerType::Dynamic`**: For moving sprites or animations. Their bounding boxes automatically mark intersecting 8x8 cells as dirty, ensuring they are redrawn next frame.
 
 Classify tilemaps when drawing to optimize tracking:
@@ -500,6 +500,10 @@ renderer.drawTileMap(backgroundMap, 0, 0, Color::WHITE, LayerType::Static);
 // Dynamic sprites - move every frame, mark their cells as dirty
 renderer.drawTileMap(playerSprite, x, y, Color::WHITE, LayerType::Dynamic);
 ```
+
+### Partial Present
+
+With dirty regions on, `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` sends only the rows the frame actually touched. `Renderer::presentPartial()` turns the dirty grid into at most 8 row bands (`PresentBands::kMaxBands`) and the TFT_eSPI driver opens one address window per band; full and partial presentation share the same block pipeline. It falls back to a full frame when the bands cover 0.75 or more of the height, when the grid is fully dirty, or when nothing was marked, and it costs no extra RAM. The flag requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1` — without it the feature is a silent no-op — and needs a row-addressable driver (`TFT_eSPI_Drawer`); the `DrawSurface::presentBands()` default ignores the spans and presents the full frame. See [Driver Layer](../architecture/layer-drivers.md#tft_espi-driver).
 
 ### When to Call forceFullRedraw()
 
@@ -588,9 +592,63 @@ if (!snapshot_.restore(renderer)) {
 
 With dirty regions enabled, `restore()` repaints only the cells the previous frame's movers dirtied; without them, it copies the whole buffer. Both are correct.
 
+That selective restore is only sound while the frame continues the previous one. A scene switch breaks the continuation: the previous frame's dirty marks belong to the previous scene. The engine therefore tracks a scene generation in `SceneManager` and forces a full redraw on the first frame after a scene switch (`setCurrentScene`, `pushScene`, `popScene`), so `beginFrame()` takes its full-clear path, `restore()` copies the whole snapshot and `presentPartial()` sends the whole frame. A warm snapshot on scene re-entry thus reaches the panel without the game redrawing its static layer. Steady-state frames leave the generation unchanged, so a warm snapshot frame that only moves a dynamic actor still presents in bands — do **not** disable `PIXELROOT32_ENABLE_PARTIAL_PRESENT` to work around this; `Engine` already handles it.
+
 Call `invalidate()` whenever the static layers would draw differently — a palette swap, a camera move, a door opening. The snapshot has no idea what it is holding and deliberately does not try to guess.
 
 > **Capture order matters:** whatever is on the framebuffer when `capture()` runs is what every later `restore()` puts back. Capture after the static layers and *before* anything dynamic, or a moving actor is baked into the background. Entities that must be depth-sorted against a mover — scenery the player walks both behind and in front of — belong outside the snapshot, in the per-frame sort.
+
+### ScrollingLayerSnapshot Integration
+
+`StaticLayerSnapshot` above has to be invalidated as soon as the camera moves, so a room that pixel-scrolls gets nothing from it. `ScrollingLayerSnapshot` (requires `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1`, default `0`) keeps the view plus a margin on each axis, so a camera delta inside that margin restores from the buffer instead of redrawing the background — and one pixel past the margin slides the buffer instead of recapturing it.
+
+```cpp
+// Scene::init() — allocates, so never in the game loop. The recommended margin
+// is 16 px per axis; 0 on one axis gives horizontal- or vertical-only scrolling.
+if (!scrolling_.allocateForRenderer(renderer, ScrollingLayerSnapshot::kRecommendedMargin,
+                                   ScrollingLayerSnapshot::kRecommendedMargin)) {
+    // Unsupported driver, rejected geometry or failed allocation: draw normally.
+}
+
+// The scene declares the callback the snapshot uses to draw its static layers
+// in world coordinates:
+//     static void drawStaticLayers(void* user, Renderer& renderer);
+
+// Scene::adviseFramebufferBeforeBeginFrame() — lets beginFrame() skip its clear
+// on the frames restore() will cover anyway. Purely an optimisation.
+scrolling_.adviseFramebufferBeforeBeginFrame(renderer, -renderer.getXOffset(),
+                                             -renderer.getYOffset());
+
+// Scene::draw(), after renderer.beginFrame(), before anything dynamic:
+const int cameraX = -renderer.getXOffset();
+const int cameraY = -renderer.getYOffset();
+const ScrollingLayerDrawContext ctx{this, &BigRoomScene::drawStaticLayers};
+if (scrolling_.restore(renderer, cameraX, cameraY)) {
+    // The buffer served this frame's camera.
+} else if (scrolling_.recenter(renderer, cameraX, cameraY, ctx)) {
+    // The buffer slid; the view is already on the framebuffer.
+} else if (!scrolling_.capture(renderer, cameraX, cameraY, ctx)) {
+    // Not allocated (a 320×240 classic, SDL2/U8G2 with no 8bpp framebuffer,
+    // rejected margins) or the capture itself failed: draw the static layer
+    // with the normal path, exactly as before the flag existed.
+    drawFloor(renderer);
+}
+drawPlayerAndEnemies(renderer);   // dynamics, exactly as before
+```
+
+| Camera delta since the capture | Call | What it costs |
+|---|---|---|
+| `0 … margin` on both axes | `restore()` | one row copy per view row |
+| `margin + 1 … 2 × margin` | `recenter()` | a `memmove` of the buffer plus up to two view-sized strip draws per axis, four on a diagonal |
+| anything larger | `capture()` | up to four view-sized background draws |
+
+Three things to plan for:
+
+- **The DRAM.** The buffer is `(W + 2·Mx) × (H + 2·My)` bytes: 25,600 B at 128×128 with margin 16, on top of a 16,384 B framebuffer. A 320×240 classic cannot reserve even the smallest useful buffer, so `allocateForRenderer()` fails there and the scene keeps its current drawing path. `reservedByteCount()` reports what was actually reserved.
+- **The invalidation.** Call `invalidate()` on a palette change, a `runtimeMask` change, a tile animation step inside the captured region, or a scene change. The class detects only geometry, by design.
+- **One mechanism per scene.** This, `StaticLayerSnapshot` and `StaticTilemapLayerCache` all own a framebuffer-sized or larger buffer and suppress the same clear; they are alternatives, never complements.
+
+`capture()` and `recenter()` both leave the view on the framebuffer and marked dirty, so the frame after either one is a full present — the caller never repairs the framebuffer by hand. It also does not buy FPS: while scrolling every cell is dirty, so the present still sends the full frame and the gain is background-draw (`dwork`) headroom.
 
 #### Scene Stacking Contract
 

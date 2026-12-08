@@ -2,33 +2,52 @@
 
 > **Source of truth:**
 > - `include/core/Log.h`
+> - `include/platforms/PlatformLog.h`
 > - `include/platforms/PlatformMemory.h`
 > - `include/platforms/PlatformCapabilities.h`
 
 ## Overview
 
-The Platform module provides a hardware abstraction layer (HAL) for the engine. It ensures that platform-specific features (like memory allocation on the ESP32) can be used optimally, while falling back to standard implementations on other platforms (like Windows/Linux via SDL2).
+The Platform module provides a hardware abstraction layer (HAL) for the engine. It ensures that platform-specific features (such as reading data stored in Flash) can be used uniformly, while falling back to standard implementations on other platforms (like Windows/Linux via SDL2).
 
 ## Key Concepts
 
 ### Logging System
 
-A unified logging system that outputs to the Serial console on ESP32 or standard output on PC. It is enabled by defining `PIXELROOT32_DEBUG_MODE=1` in your build flags. If debug mode is disabled, all log macros are stripped by the preprocessor, resulting in zero overhead.
+A unified logging system that outputs to the Serial console on ESP32 or standard output on PC. It is enabled by defining `PIXELROOT32_DEBUG_MODE` in your build flags (or in `EngineConfig.h`). If debug mode is disabled, every `log()` call compiles to a no-op, resulting in zero overhead. The API lives in `include/core/Log.h` under the `pixelroot32::core::logging` namespace, and `include/platforms/PlatformLog.h` is a declaration-only compatibility include over it.
 
 **Log Levels:**
-- `PR32_LOG_ERROR(fmt, ...)`: Critical errors.
-- `PR32_LOG_WARN(fmt, ...)`: Warnings.
-- `PR32_LOG_INFO(fmt, ...)`: General information.
-- `PR32_LOG_DEBUG(fmt, ...)`: Verbose debug info.
+
+`LogLevel` (`pixelroot32::core::logging::LogLevel`) has exactly these values:
+- `LogLevel::Info`: General information.
+- `LogLevel::Profiling`: Performance and timing measurements.
+- `LogLevel::Warning`: Recoverable problems worth surfacing.
+- `LogLevel::Error`: Critical errors.
+
+**Functions:**
+
+- `void log(LogLevel level, const char* fmt, ...)`: Formatted output at an explicit level.
+- `void log(const char* fmt, ...)`: Shorthand that logs at `LogLevel::Info`.
 
 **Usage Example:**
 ```cpp
 #include "core/Log.h"
 
+using pixelroot32::core::logging::LogLevel;
+using pixelroot32::core::logging::log;
+
 void init() {
-    PR32_LOG_INFO("Initializing game... Width: %d", 240);
+    log("Initializing game... Width: %d", 240);          // Info shorthand
+    log(LogLevel::Warning, "Low memory: %d bytes", 512); // Explicit level
 }
 ```
+
+**Transport:**
+
+`platformPrint()` in `src/platforms/PlatformLog.cpp` selects the sink per platform:
+- ESP32 with native USB CDC (`ARDUINO_USB_CDC_ON_BOOT`): Writes only in chunks bounded by `Serial.availableForWrite()` and drops the remainder when the host is not draining. A closed or stalled serial monitor cannot freeze the frame loop.
+- ESP32 with UART (all other ESP32 builds): Routes to `Serial.print()`. Blocking is bounded by the TX ring draining and keeps a multi-call log line whole.
+- Native: Routes to `printf()` followed by `fflush(stdout)`.
 
 ### Conditional Compilation
 
@@ -44,37 +63,37 @@ The engine uses macros to detect the current platform. You can use these in your
     pinMode(2, OUTPUT);
 #else
     // Setup PC equivalent or mock
-    PR32_LOG_INFO("Running on PC emulator");
+    pixelroot32::core::logging::log("Running on PC emulator");
 #endif
 ```
 
-### Platform Memory Allocation
+### Platform Memory (Flash access macros)
 
-On the ESP32, standard `malloc` and `new` allocate from the default internal RAM. However, the ESP32 also has external PSRAM and faster internal IRAM. The `PlatformMemory` macros abstract these platform-specific allocations. On PC, these macros safely fall back to standard `malloc`/`free`.
+`include/platforms/PlatformMemory.h` publishes **Flash-versus-RAM access macros only** — it does not wrap allocation. Everything the engine allocates (framebuffer, render caches, entity pools) comes from the default allocator, which on the ESP32 is internal DRAM.
 
-| Macro | Description |
-|-------|-------------|
-| `PR32_MALLOC(size)` | Standard allocation (internal RAM). |
-| `PR32_MALLOC_PSRAM(size)` | Allocates in external PSRAM (if available). Great for large tilemaps or audio buffers. |
-| `PR32_MALLOC_DMA(size)` | Allocates DMA-capable memory. Required for SPI display buffers. |
-| `PR32_FREE(ptr)` | Safely frees memory allocated by any of the above macros. |
+| Macro | ESP32 / ESP8266 mapping | Native mapping |
+|-------|-------------------------|----------------|
+| `PIXELROOT32_FLASH_ATTR` | `PROGMEM` | (empty) |
+| `PIXELROOT32_STRCMP_P` | `strcmp_P` | `strcmp` |
+| `PIXELROOT32_MEMCPY_P` | `memcpy_P` | `memcpy` |
+| `PIXELROOT32_READ_BYTE_P`, `_WORD_`, `_DWORD_`, `_FLOAT_`, `_PTR_` | `pgm_read_*` | direct dereference |
+
+**There is no PSRAM allocator.** `PR32_MALLOC_PSRAM`, `PR32_MALLOC_DMA` and `PR32_FREE` do not exist in the engine, and external PSRAM is neither managed nor used by it. A buffer that must live in internal DRAM is reserved with `std::malloc` at the point where its size is known — `Scene::init()` for the render caches — or with the target SDK's own API in game code.
 
 **Usage Example:**
 ```cpp
 #include "platforms/PlatformMemory.h"
 
-// Allocate a large buffer in PSRAM to save precious internal RAM
-uint8_t* largeBuffer = (uint8_t*)PR32_MALLOC_PSRAM(1024 * 1024);
-
-if (largeBuffer != nullptr) {
-    // Use buffer...
-    PR32_FREE(largeBuffer);
-}
+// Store data in Flash and read it back the same way on both platforms.
+const char message[] PIXELROOT32_FLASH_ATTR = "Hello";
+uint8_t first = PIXELROOT32_READ_BYTE_P(message);
 ```
 
 ### Platform Capabilities
 
-Detected hardware capabilities, such as the number of CPU cores and recommended audio task pinning. 
+Detected hardware capabilities. `PlatformCapabilities::detect()` reports the core topology only — `hasDualCore`, `hasWifi`, `hasBluetooth`, `coreCount`, `audioCoreId`, `mainCoreId`, `audioPriority` — which is what the engine needs to pin the audio task and the game loop.
+
+It carries **no memory fields**: there is no `totalSRAM`, `hasPSRAM` or `hasFPU`. For heap telemetry in a debug build, call `ESP.getFreeHeap()` / `ESP.getHeapSize()` directly; the largest *contiguous* block (`ESP.getMaxAllocHeap()`) is what decides whether a frame-sized buffer can be reserved at all.
 
 > **Note**: For detailed information on the `PlatformCapabilities` struct, refer to the [Core Module](core.md#platformcapabilities).
 

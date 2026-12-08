@@ -98,10 +98,14 @@ Some modules are optional and can be disabled to save memory:
 | Save slots on microSD (ESP32) | `PIXELROOT32_ENABLE_SD_STORAGE` | Disabled |
 | 2bpp Sprites | `PIXELROOT32_ENABLE_2BPP_SPRITES` | Disabled |
 | 4bpp Sprites | `PIXELROOT32_ENABLE_4BPP_SPRITES` | Disabled |
-| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
+| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Disabled |
 | Static tilemap FB cache (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled (`PlatformDefaults.h`) |
+| Scroll-aware static layer snapshot (view + margin; DRAM `(W + 2·Mx)(H + 2·My)` per allocating scene) | `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` | Disabled |
 | Dirty Regions | `PIXELROOT32_ENABLE_DIRTY_REGIONS` | Disabled |
+| Partial Present | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Disabled |
+| Render Telemetry | `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Disabled |
 | Debug Overlay | `PIXELROOT32_ENABLE_DEBUG_OVERLAY` | Disabled |
+| Pixel counter (debug) | `PIXELROOT32_ENABLE_PIXEL_COUNTER` | Disabled |
 
 ---
 

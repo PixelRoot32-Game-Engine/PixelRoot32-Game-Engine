@@ -35,12 +35,34 @@ The primary color display driver using the popular TFT_eSPI library.
 
 **Skipped frames close the transaction too**: the deferral assumes a following `present()` will settle the in-flight block, which only holds while every frame is drawn. A scene reporting `shouldRedrawFramebuffer() == false` makes `Engine` skip `draw()` and `present()` entirely, so it calls `DrawSurface::flushPendingTransfers()` instead — a base-class no-op that `TFT_eSPI_Drawer` overrides with `waitForPendingDMA()`. Without it the bus would stay claimed for as long as the scene held still. Note this cannot be folded into `processEvents()`: `Engine` runs that *before* `draw()`, so flushing there would wait out the DMA ahead of the very work it is meant to overlap.
 
-**Future optimization (Option B — designed, not implemented):** `sendBufferScaled()` currently pushes the whole rectangle (**`setAddrWindow`** + DMA blocks). A variant would **compare** the 8bpp sprite against a **copy of the previous frame** (or a banded diff) and emit **several** SPI windows only where pixels changed. It raises the SPI ceiling when the dirty area is small; typical cost is **~W×H bytes** of RAM and more `setAddrWindow` calls. **Option A** (skipping `draw` + `present` in the **`Engine`** when the scene says so) is described in [ESP32 rendering](./architecture-index.md#esp32-rendering-pipeline-and-tilemap-caching). See finding **C-4** in the [ESP32 Performance Audit](../performance-audit-esp32.md) for the break-even math.
+**Partial present (implemented, off by default):** with `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and the dirty grid on, `Renderer::presentPartial()` turns the frame's marks into up to 8 row bands (`graphics/PresentBands.h`, `kMaxBands`) and `TFT_eSPI_Drawer::presentBands()` opens one `setAddrWindow` per band, pushing each through the same block pipeline, DMA deferral and profiling as a full frame. No frame-to-frame diff buffer is needed: the engine already knows what it drew, and each band carries the union of the current frame's marks and the previous frame's, because `beginFrame` has already blanked the latter in the framebuffer. The flag requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1` (without it the feature is a silent no-op), costs no extra RAM, and needs a row-addressable driver: the `DrawSurface::presentBands()` default ignores the spans and presents the full frame.
+
+It falls back to a full-frame present when the bands cover `0.75` (`kFullFrameThreshold`) or more of the frame height, when the grid is fully dirty, or when nothing was marked. It is also refused on any frame that drew a `LayerType::Static` tilemap layer: such a layer paints its cells without marking the grid, so its changed rows would be in neither frame's marks. A rebuilt `StaticTilemapLayerCache` repaint is refused for the same reason, while the cache's unchanged-snapshot `memcpy` is safe and still bands.
+
+Measured at 240 MHz on the classic board with `tools/render_baseline_probe` (P1 off -> on): `still` 35.5 -> 64.2 fps (115 200 -> 53 760 B, dirty 0.21), `scroll` 29.9 -> 31.2 (115 200 B unchanged, dirty 1.0), `iso` 31.1 -> 42.1 (65 280 B, dirty 0.25). On the ESP32-S3 at 128×128 RGB565: `still` 144.7 -> 565.5 fps (32 768 -> 7 405 B) and `iso` 116.3 -> 178.0 (20 480 B). At full coverage it is inert — the null test measured a median FPS delta of 0.000% and a present-time delta of -0.196% — so it costs nothing when it cannot help. See [ESP32 rendering](./architecture-index.md#esp32-rendering-pipeline-and-tilemap-caching) for the pipeline and the caches it interacts with.
 
 **Supported Displays**:
 - ST7789 (240x240, 320x240)
 - ST7735 (128x128, 160x128)
 - ILI9341 (320x240)
+
+### Framebuffer snapshot pipeline (driver contract)
+
+The three caches — `StaticTilemapLayerCache`, `StaticLayerSnapshot` and `ScrollingLayerSnapshot` — do their work on the **8bpp logical framebuffer**, not on the panel. They obtain it with `DrawSurface::getSpriteBuffer()`, so a driver that returns `nullptr` there simply makes them unavailable: every entry point reports cold and the scene draws normally.
+
+| Driver | `getSpriteBuffer()` | Consequence |
+|---|---|---|
+| `TFT_eSPI_Drawer` | non-null (`TFT_eSprite`) | The caches work; the ESP32 path this exists for |
+| `U8G2_Drawer` | null | 1bpp output, no snapshot |
+| `SDL2_Drawer` | null | Native builds get no snapshot outside tests; the host suites supply one through `test/mocks/MockDrawSurface.h` |
+
+`ScrollingLayerSnapshot` adds three driver-facing requirements on top of that:
+
+- **Display offset is moved and restored.** `capture()` and `recenter()` walk the world in view-sized panels: each panel sets `Renderer::setDisplayOffset()` to that panel's world origin, draws the static layers, and copies the panel out of the framebuffer. The caller's incoming offset is restored before returning, and the caller's next draw must never observe a panel offset. `getXOffset()` / `getYOffset()` are what a scene converts back to a camera anchor (`camX = -renderer.getXOffset()`).
+- **Each panel starts from a cleared framebuffer.** The class memsets the logical frame before every panel, so a background that does not cover the whole view lands in the buffer the way a fresh frame would show it. The panel draw is the scene's own callback, so with a per-panel clear nothing of the previous panel leaks into the next.
+- **Bytes written outside the draw paths must be declared.** Row copies and `memmove` write the framebuffer without going through a draw primitive, so nothing marks those cells. `ScrollingLayerSnapshot` calls `Renderer::markScrollingSnapshotRect()` (declared only while `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1`) after `restore()`, `capture()` and `recenter()`; without it a dirty-region present would send only the cells the movers touched and leave the panel on the previous frame.
+
+The clear of `beginFrame()` is suppressed only through the same public advice path the other caches use (`Renderer::accumulateFramebufferClearSuppressionAdvice`), and only on frames a `restore()` will cover. On a cold capture the clear still happens, because the panels need it. See [ESP32 Rendering Pipeline and Tilemap Caching](./architecture-index.md#esp32-rendering-pipeline-and-tilemap-caching) for the cache contracts and [Graphics API](../api/graphics.md#scroll-aware-static-layer-snapshot-scrollinglayersnapshot) for the snapshot API.
 
 ### U8G2 Driver
 

@@ -42,8 +42,12 @@ This document covers global configuration options, build flags, and compile-time
 | `PIXELROOT32_ENABLE_SD_STORAGE` | Enable the microSD (FAT) save-slot adapter, `SdSlotStore`. Requires `PIXELROOT32_ENABLE_PERSISTENCE=1` and the ESP32 target; any other combination fails the build. See [Persistence](persistence.md). | `0` |
 | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enable **`StaticTilemapLayerCache`** (4bpp FB snapshot). | `1` |
 | `PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT` | Enable **`StaticLayerSnapshot`** (FB snapshot of game-drawn static layers). Costs one logical framebuffer of heap per allocating scene (~57 KB at 240×240). | `0` |
-| `PIXELROOT32_ENABLE_DIRTY_REGIONS` | Enable dirty-cell selective framebuffer clear (`DirtyGrid`). Requires 64–226 B RAM. | `0` |
+| `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` | Enable **`ScrollingLayerSnapshot`** (scroll-aware FB snapshot: the view plus a margin on each axis, so small camera deltas restore instead of redrawing). Costs `(W + 2·Mx)(H + 2·My)` bytes of DRAM per allocating scene — 25,600 B at 128×128 with `M=16`; the 320×240 classic cannot serve it. | `0` |
+| `PIXELROOT32_ENABLE_DIRTY_REGIONS` | Enable dirty-cell selective framebuffer clear (`DirtyGrid`). Requires 60 B at 120×120 up to 300 B at 320×240 (row-padded, both buffers). | `0` |
 | `PIXELROOT32_ENABLE_DIRTY_REGION_PROFILING` | Enable dirty region profiling metrics. | `0` |
+| `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Send only the rows a frame touched (up to 8 row bands) on a row-addressable driver. Requires `PIXELROOT32_ENABLE_DIRTY_REGIONS=1`, otherwise a silent no-op. No extra RAM; `DrawSurface::presentBands()` default presents the full frame. | `0` |
+| `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Emit one per-frame timing record to a `setSink()` callback (`include/core/RenderTelemetry.h`). Zero cost when off (the linker drops the module); reuses the profiler's `micros()` marks when profiling is on. | `0` |
+| `PIXELROOT32_ENABLE_PIXEL_COUNTER` | Debug-only decoded-vs-written pixel counters for the 1bpp/2bpp/4bpp and tilemap blits (`graphics/PixelCounter.h`). Flag off compiles to nothing at the call sites, so the blit loops are unchanged; flag on is a measurement build, not a shipping configuration. | `0` |
 | `PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK` | TFT_eSPI DMA line batch size. | `60` |
 | `PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK_FALLBACK` | Fallback DMA batch size if memory fails. | `30` |
 | `PIXELROOT32_TFT_12BIT_COLOR` | Send frames as 12-bit RGB444 (2 pixels per 3 bytes) instead of RGB565. Experimental. | `0` |
@@ -53,7 +57,9 @@ This document covers global configuration options, build flags, and compile-time
 
 > **Note:** `PIXELROOT32_TFT_12BIT_COLOR=1` is **experimental and not yet verified on hardware**. It cuts 25% of the SPI bus time per frame and shrinks each DMA line buffer by 25%, and the driver silently keeps RGB565 when `PHYSICAL_DISPLAY_WIDTH` is not a multiple of 4. See [12-bit Color on the Wire (RGB444)](../guide/performance/esp32-performance.md#12-bit-color-on-the-wire-rgb444) for the bandwidth math, the width constraint and the memory trade-off.
 
-> **Note:** The two framebuffer caches solve the same problem from opposite ends, and a given static layer wants one or the other, never both. `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` covers layers the engine can redraw itself — it owns the `TileMap4bpp` and repaints it when the cache goes cold. `PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT` covers layers **game code** draws, caching the resulting framebuffer instead of any source; that is what an isometric or oblique floor needs in the default build, since `drawTileMap` assumes axis-aligned cells and has no diamond to redraw unless given a projection (`PIXELROOT32_ENABLE_TILEMAP_PROJECTION`, default `0`). Pair the snapshot with `PIXELROOT32_ENABLE_DIRTY_REGIONS` to restore only the cells last frame's movers touched rather than the whole buffer.
+> **Note:** The framebuffer caches solve the same problem from different ends, and a given static layer wants exactly one of them, never two. `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` covers layers the engine can redraw itself — it owns the `TileMap4bpp` and repaints it when the cache goes cold. `PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT` covers layers **game code** draws, caching the resulting framebuffer instead of any source; that is what an isometric or oblique floor needs in the default build, since `drawTileMap` assumes axis-aligned cells and has no diamond to redraw unless given a projection (`PIXELROOT32_ENABLE_TILEMAP_PROJECTION`, default `0`). Pair the snapshot with `PIXELROOT32_ENABLE_DIRTY_REGIONS` to restore only the cells last frame's movers touched rather than the whole buffer. When partial present is on, a frame that draws a `LayerType::Static` tilemap layer is presented whole rather than banded. The same holds for the first frame after a scene switch: the engine forces a full redraw, so a warm snapshot is restored over the whole buffer and presented whole instead of leaving the new scene's static pixels off the panel. Steady frames of an unchanged scene keep their bands.
+
+> **Note:** `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` is the third and only scroll-aware option: it keeps the view plus a margin per axis, so a camera delta inside `margin` restores with a row copy, `margin + 1` recenters, and anything beyond `2 × margin` captures again. It is an **alternative** to the two caches above and to `StaticLayerSnapshot`, not a complement: all three own a framebuffer-sized or larger buffer and suppress the same `beginFrame()` clear, so use one snapshot mechanism per scene. It removes the background draw (`dwork`), not the frame transfer — while scrolling every cell changes, so the present stays full-frame.
 
 > **Note:** `PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK=60` only became reachable in `d6dc9ae`. Earlier builds hit a buffer-selection bug in `buildScaleLUTs()` that always downgraded to `PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK_FALLBACK`, so the documented `60` default never applied. The fallback still applies when DMA-capable internal RAM is tight.
 
@@ -91,7 +97,7 @@ Compile-time limits of the optional networking module (`PIXELROOT32_ENABLE_NETWO
 | `PIXELROOT32_ENABLE_UI_SYSTEM=0` | ~4 KB | ~20 KB |
 | `PIXELROOT32_ENABLE_PARTICLES=0` | ~6 KB | ~10 KB |
 | `PIXELROOT32_ENABLE_TOUCH=0` | ~200 bytes | ~2 KB |
-| `PIXELROOT32_ENABLE_DIRTY_REGIONS=0` | -64 to -226 bytes | ~1 KB |
+| `PIXELROOT32_ENABLE_DIRTY_REGIONS=0` | -60 to -300 bytes | ~1 KB |
 
 ## Build Profiles (platformio.ini)
 

@@ -90,8 +90,11 @@ graph TD
 | Touch Input | `PIXELROOT32_ENABLE_TOUCH` | Disabled |
 | Networking (ESP-NOW) | `PIXELROOT32_ENABLE_NETWORKING` | Disabled |
 | Persistence (save data) | `PIXELROOT32_ENABLE_PERSISTENCE` | Disabled |
-| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Enabled |
+| Tile Animations | `PIXELROOT32_ENABLE_TILE_ANIMATIONS` | Disabled |
 | Static tilemap FB snapshot (4bpp) | `PIXELROOT32_ENABLE_STATIC_TILEMAP_FB_CACHE` | Enabled (`PlatformDefaults.h`) |
+| Scroll-aware static layer snapshot | `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT` | Disabled (`0`) |
+| Partial present (row bands) | `PIXELROOT32_ENABLE_PARTIAL_PRESENT` | Disabled |
+| Render telemetry | `PIXELROOT32_ENABLE_RENDER_TELEMETRY` | Disabled |
 | Debug Overlay | `PIXELROOT32_ENABLE_DEBUG_OVERLAY` | Disabled |
 
 ---
@@ -103,6 +106,7 @@ On ESP32 with **TFT_eSPI** (`TFT_eSPI_Drawer`), the logical framebuffer is typic
 1. **`Renderer::beginFrame()`** obtains a pointer to that buffer via **`DrawSurface::getSpriteBuffer()`** (when the driver supports it), clears the buffer, then draws the scene.
 2. **1bpp / 2bpp / 4bpp tilemaps and sprites** write **directly into that buffer** (matching TFT_eSPI's 8bpp packing for RGB565), avoiding a virtual `drawPixel` per pixel. The 1bpp path — all text, `MultiSprite` layers and 1bpp tilemaps — joined the direct path in `d6dc9ae`; the virtual route remains as the fallback for surfaces without an 8bpp buffer (U8G2, SDL2).
 3. **`present()` / `sendBuffer()`** converts logical 8bpp rows to **RGB565** — or to packed **RGB444** when `PIXELROOT32_TFT_12BIT_COLOR=1` — using a LUT and pushes pixels to the panel via **DMA**. The last block of the frame is left in flight and flushed at the start of the next `sendBuffer()`, so its SPI time overlaps the next frame's work; see the **shared SPI bus contract** in [Driver Layer](./layer-drivers.md#tft_espi-driver).
+4. **`Renderer::presentPartial()`** — with `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and the dirty grid on — replaces the full-frame push with up to 8 row bands (`graphics/PresentBands.h`, `kMaxBands`) built from the union of the current and previous frame's marks, and `TFT_eSPI_Drawer::presentBands()` opens one `setAddrWindow` per band through the same block, DMA and profiling pipeline. It falls back to a full frame at `0.75` coverage (`kFullFrameThreshold`), on a fully dirty grid, or when nothing was marked, and is refused on any frame that drew a `LayerType::Static` tilemap layer. `TFT_eSPI_Drawer::sendBufferScaled()` is a one-line wrapper around `presentBands()` with a single full-frame span, so full and partial present share one pipeline and the deferred-DMA flush lives in `presentBands()`.
 
 ### Static Tilemap Layer Cache
 
@@ -136,6 +140,25 @@ The engine also provides **`pixelroot32::graphics::StaticLayerSnapshot`** (`incl
 - Call **`invalidate()`** when the static layers would draw differently; the snapshot cannot detect this and deliberately does not try
 - Entities that must be depth-sorted against a mover stay **outside** the snapshot, in the per-frame sort
 - **Dirty Regions Interaction:** with dirty regions enabled `restore()` repaints only the previously-dirtied cells; without them it copies the whole buffer. When `beginFrame()` wipes the entire framebuffer — a fully-dirty grid, or nothing moved last frame — a per-cell restore would be unsound, so `Renderer` records what its clear did and the snapshot falls back to a full copy.
+
+### Scrolling Layer Snapshot
+
+`pixelroot32::graphics::ScrollingLayerSnapshot` (`include/graphics/ScrollingLayerSnapshot.h`) is the scroll-aware sibling. Both caches above are invalidated by camera motion — `StaticTilemapLayerCache` rebuilds as soon as the camera sample changes, and `StaticLayerSnapshot` asks the caller to `invalidate()` when the camera moves — which is precisely the case this class exists for. It caches the view **plus a margin on each axis** and remembers the camera anchor of the capture.
+
+- **Allocation:** `allocateForLogicalSize` / `allocateForRenderer` in `Scene::init()`, with explicit margins per axis
+- **Opt-in:** build flag `PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT=1` (default `0`)
+- **Cost:** `(W + 2·Mx) × (H + 2·My)` bytes of internal DRAM per allocating scene — 25,600 B at 128×128 with the recommended margin of 16 (`kRecommendedMargin`). The 320×240 classic cannot serve it: the smallest useful buffer there (322×240, `M=1`, horizontal only) is 77,280 B against a measured 59,380 B contiguous-block ceiling after `Engine::init()`, so `allocate...` fails and the scene keeps drawing normally.
+- **Flag off:** the class is still declared and every method is a no-op, or returns `false`/`0`, so callers compile unchanged; the implementation is compiled out of the translation unit
+
+**Game / scene developer contract:**
+
+- `adviseFramebufferBeforeBeginFrame()` before `beginFrame()`, then try `restore()` → `recenter()` → `capture()` in that order of preference
+- The static layers are drawn only through the `ScrollingLayerDrawContext` callback, from `capture()` and `recenter()`; the class never draws anything itself
+- `restore()` covers `|Δ| ≤ margin` on each axis (delta 0 included), `recenter()` covers `margin + 1 … 2 × margin`, and beyond that the caller captures. A cold capture costs up to four view-sized panel draws (2 per axis, each with a clear); a recenter is a `memmove` plus up to two strip draws per axis, four on a diagonal
+- Both `capture()` and `recenter()` leave the view on the framebuffer and marked in the dirty grid, so the frame after either is a full present — the caller draws its dynamics on top with no repair step
+- Call `invalidate()` on a palette change, a `runtimeMask` change, a tile animation step inside the captured region, or a scene change; the class detects only geometry (logical size and camera delta)
+- **One snapshot mechanism per scene:** this, `StaticLayerSnapshot` and `StaticTilemapLayerCache` own a framebuffer-sized or larger buffer and suppress the same clear, so they are alternatives, never complements
+- **It removes the background draw, not the present:** while scrolling every cell is dirty, so `present()` still sends the full frame and the win is `dwork` headroom, not FPS
 
 ---
 

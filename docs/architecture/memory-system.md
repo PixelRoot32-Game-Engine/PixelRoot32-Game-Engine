@@ -50,8 +50,8 @@ Understanding the engine's memory limits is crucial for developing stable games 
 
 | Limit | Default Value | Configurable | Description |
 |-------|--------------|--------------|-------------|
-| **Max Entities** | 32 | ✅ via `MAX_ENTITIES` | Maximum entities per scene |
-| **Max Layers** | 3 | ✅ via `MAX_LAYERS` | Maximum render layers (0=Bg, 1=Game, 2=UI) |
+| **Max Entities** | 64 | ✅ via `MAX_ENTITIES` | Maximum entities per scene |
+| **Max Layers** | 4 | ✅ via `MAX_LAYERS` | Maximum render layers (0=Bg, 1=Game, 2=UI) |
 | **Max Physics Pairs** | 128 | ✅ via `PHYSICS_MAX_PAIRS` | Maximum collision pairs considered in broadphase |
 | **Max Physics Contacts** | 128 | ✅ via `PHYSICS_MAX_CONTACTS` | Fixed contact pool size; no heap per frame. Excess contacts are dropped. |
 | **Spatial Grid Cell Size** | 32px | ✅ via `SPATIAL_GRID_CELL_SIZE` | Size of uniform grid cells |
@@ -323,7 +323,9 @@ Available RAM (ESP32):     ~400 KB (classic) / ~512 KB (S3)
 
 **Optional `StaticLayerSnapshot` (projection-agnostic snapshot):** same **W×H** byte cost and the same allocate-in-**`Scene::init()`** rule as the tilemap cache above, but gated on **`PIXELROOT32_ENABLE_STATIC_LAYER_SNAPSHOT`**, default **`0`**. Use it when the static layer is drawn by game code rather than by **`drawTileMap`**—an isometric or oblique floor, for instance, which has no **`TileMap4bpp`** to hand the tilemap cache. Budget the same **~57 KB** at **240×240**. A scene that never calls **`allocate*`** pays nothing, and with **`-ffunction-sections`/`--gc-sections`** a build that never instantiates the class links none of it in.
 
-> The two caches solve the same problem from opposite ends and there is no reason to allocate both for one layer: **`StaticTilemapLayerCache`** owns and redraws the tilemaps it caches, while **`StaticLayerSnapshot`** never draws anything and caches whatever the framebuffer already holds.
+**Optional `ScrollingLayerSnapshot` (scroll-aware snapshot):** gated on **`PIXELROOT32_ENABLE_SCROLLING_LAYER_SNAPSHOT`**, default **`0`**, with the same allocate-in-**`Scene::init()`** rule and a buffer from the **same DRAM pool** as the two above. It reserves the view **plus a margin per axis**, **`(W + 2·Mx) × (H + 2·My)`** bytes, so it is **larger** than a framebuffer: **25,600 B** at **128×128** with the recommended **`M=16`** (a 16,384 B framebuffer beside it). The **320×240 classic cannot serve it** — its smallest useful buffer (322×240 at `M=1`, horizontal only) is 77,280 B against a measured 59,380 B contiguous-block ceiling after **`Engine::init()`** — so **`allocate*`** returns **`false`** there and the scene draws normally. For a given scene it is an alternative to the other two caches, never an addition; see [Scrolling Layer Snapshot](./index.md#scrolling-layer-snapshot).
+
+> The three caches solve the same problem from different ends and there is no reason to allocate two for one layer: **`StaticTilemapLayerCache`** owns and redraws the tilemaps it caches, **`StaticLayerSnapshot`** never draws anything and caches whatever the framebuffer already holds, and **`ScrollingLayerSnapshot`** caches that same kind of content with a margin so a scrolling camera reuses it instead of invalidating it.
 
 ### Per-Entity Memory Costs
 

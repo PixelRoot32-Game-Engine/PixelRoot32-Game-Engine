@@ -426,6 +426,8 @@ and `PIXELROOT32_USE_DAC_AUDIO` stays undefined
 
 ```cpp
 #include "platforms/PlatformCapabilities.h"
+#include "platforms/EngineConfig.h"   // pixelroot32::platforms::config::HasFPU
+#include "math/Scalar.h"              // math::Scalar, math::USE_FIXED_POINT
 
 auto caps = pixelroot32::platforms::PlatformCapabilities::detect();
 
@@ -434,10 +436,17 @@ if (caps.hasDualCore) {
     xTaskCreatePinnedToCore(audioTask, "Audio", 4096, nullptr, 5, nullptr, caps.audioCoreId);
 }
 
-if (!caps.hasFPU) {
-    // Use Fixed16-friendly algorithms
-    useFixedPointOptimizations();
-}
+// FPU presence is a compile-time target property, not a runtime capability, so
+// it is not a PlatformCapabilities field. `config::HasFPU` mirrors
+// PR32_HAS_FPU_MACRO: ESP32, ESP32-S3, ESP32-P4 and native builds have a
+// hardware FPU; the ESP32-C series and the S2 do not. `math::Scalar` is
+// `float` where it exists and `Fixed16` where it does not, so the choice is
+// made by the type rather than by a runtime branch.
+static_assert(pixelroot32::math::USE_FIXED_POINT ==
+              !pixelroot32::platforms::config::HasFPU);
+
+// The fixed-point helpers remain available by name on every target:
+pixelroot32::math::Fixed16 fixed = pixelroot32::math::Fixed16(42);
 
 // Check modular compilation status
 #if PIXELROOT32_ENABLE_AUDIO
@@ -447,8 +456,7 @@ if (!caps.hasFPU) {
 #endif
 
 #if PIXELROOT32_ENABLE_PHYSICS
-    // Physics system available
-    auto& collisionSystem = scene.getCollisionSystem();
+    // Physics system available: every Scene owns a protected CollisionSystem.
     collisionSystem.update();
 #endif
 ```
