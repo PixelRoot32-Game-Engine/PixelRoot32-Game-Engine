@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+# Unreleased
+
+### Changed
+
+* **Wide tilemaps (`TileMapGeneric::width`/`height` are `uint16_t`)**: both dimensions were `uint8_t` (max 255 tiles), which silently truncated the row stride and viewport culling of rooms wider or taller than 255 tiles. `drawTileMap` (1bpp/2bpp/4bpp and the projected path), `ProjectedMapBounds`, `StaticTilemapLayerCache` and the `runtimeMask` lookups already compute in `int`, so they honor the widened fields unchanged; `sizeof(TileMapGeneric)` is unchanged on 32-bit and 64-bit targets. Source compatible: existing width/height assignments compile and behave as before, so no migration guide is required.
+
 # 1.17.0
 
 A minor release: the 2D render baseline and the opt-in scroll-aware static layer snapshot. Per-frame render telemetry, optional row-band partial present on top of the dirty grid, a scene-change full redraw that keeps `StaticLayerSnapshot` correct under partial present, a logger that never blocks the frame loop, and a snapshot that survives a scrolling camera. It also restores toolchain compatibility: the engine builds on Arduino core 4.0.0 (IDF 6.1) again, and the TFT_eSPI dependency is pinned to a tagged fork instead of a moving branch.

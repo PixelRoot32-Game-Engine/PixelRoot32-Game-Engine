@@ -244,6 +244,7 @@ Uses a native bitmap font system via 1bpp sprites (`struct Font`).
 ### TileMaps
 
 Generic descriptors for tile-based backgrounds, instantiated as `TileMap` (1bpp), `TileMap2bpp`, or `TileMap4bpp`. 
+- **Dimensions**: `width` and `height` are `uint16_t` tile counts, so a room may exceed 255 tiles on either axis; row stride and the optional `runtimeMask` are computed from that width.
 - **Tilemap rendering notes**: `drawTileMap` always applies viewport culling. For static 4bpp reuse, see `StaticTilemapLayerCache`.
 
 ### Tile Animation System
