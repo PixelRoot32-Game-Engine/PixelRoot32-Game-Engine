@@ -9,6 +9,7 @@
 #include "core/Entity.h"
 #include "core/Actor.h"
 #include <cstddef>
+#include <cstring>
 
 namespace pixelroot32::physics {
     namespace gfx = pixelroot32::graphics;
@@ -147,12 +148,13 @@ void TileConsumptionHelper::extractTilemapDimensions() {
         return;
     }
     // Use offsetof to avoid depending on raw struct layout (indices is a pointer;
-    // width/height are not at byte offsets 1 and 2 on 32-bit platforms).
+    // width/height follow it, so they are not at fixed byte offsets across platforms).
+    // Read the full uint16_t fields with memcpy (alignment-safe, endian-correct).
     auto* tilemapPtr = static_cast<const uint8_t*>(tilemap);
     constexpr size_t offWidth = offsetof(gfx::TileMapGeneric<gfx::Sprite>, width);
     constexpr size_t offHeight = offsetof(gfx::TileMapGeneric<gfx::Sprite>, height);
-    tilemapWidth = tilemapPtr[offWidth];
-    tilemapHeight = tilemapPtr[offHeight];
+    std::memcpy(&tilemapWidth, tilemapPtr + offWidth, sizeof(tilemapWidth));
+    std::memcpy(&tilemapHeight, tilemapPtr + offHeight, sizeof(tilemapHeight));
     if (config.logConsumption) {
         log("TileConsumptionHelper: Extracted tilemap dimensions %dx%d",
             tilemapWidth, tilemapHeight);

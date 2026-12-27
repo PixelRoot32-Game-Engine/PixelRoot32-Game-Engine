@@ -86,8 +86,8 @@ namespace animatedtiles {
 
     // --- Tile Dimensions ---
     static const uint8_t TILE_SIZE = 8;
-    static const uint8_t MAP_WIDTH = 30;
-    static const uint8_t MAP_HEIGHT = 30;
+    static const uint16_t MAP_WIDTH = 30;
+    static const uint16_t MAP_HEIGHT = 30;
 
     // --- Layer Definitions ---
     extern pixelroot32::graphics::TileMap4bpp background;
