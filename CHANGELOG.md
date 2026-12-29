@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-* **Banded-present telemetry field**: `FrameTelemetry::presentedBanded` and `core::telemetry::notePresentBanded()` report whether a frame was sent as row bands or as the full window. `tools/render_baseline_probe` prints `band=`/`full=` per window and gains a `static_rebuild` scene that keeps a `StaticTilemapLayerCache` rebuilding every frame, plus an `esp32dev_pp_off` env for the partial-present off/on comparison.
+* **Banded-present telemetry field**: `FrameTelemetry::presentedBanded` and `core::telemetry::notePresentBanded()` report whether a frame was sent as row bands or as the full window. `tools/render_baseline_probe` prints `band=`/`full=` per window and gains a `static_rebuild` scene that keeps a `StaticTilemapLayerCache` rebuilding every frame, plus `esp32dev_pp_off` and `esp32s3_pp_off` envs for the partial-present off/on comparison.
 
 ### Changed
 

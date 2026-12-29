@@ -8,10 +8,10 @@ It drives the shipping render path with four fixed scenes and prints one CSV
 row per second. It adds no rendering path of its own.
 
 ```
-pio run -e esp32dev -t upload --upload-port COM5          # classic, partial present on
-pio run -e esp32dev_pp_off -t upload --upload-port COM5   # classic, partial present off
-pio run -e esp32s3 -t upload --upload-port COM8           # S3, partial present on
-pio run -e esp32s3_pp_off -t upload --upload-port COM8    # S3, partial present off
+pio run -e esp32dev -t upload --upload-port <port>          # classic, partial present on
+pio run -e esp32dev_pp_off -t upload --upload-port <port>   # classic, partial present off
+pio run -e esp32s3 -t upload --upload-port <port>           # S3, partial present on
+pio run -e esp32s3_pp_off -t upload --upload-port <port>    # S3, partial present off
 pio device monitor -b 115200 | grep 'scene=' > baseline.csv
 ```
 
@@ -65,8 +65,8 @@ single frame. `*` timings are microseconds. The engine's logger formats into a
 | `sfr` | Frames drawn since the scene started, warm-up included |
 
 A scene switch also logs one summary line,
-`# scene=<name> done banded=<n> full=<n>`, with the steady-state counts since
-that scene started.
+`# scene=<name> done banded=<n> full=<n>`, with the counts since warm-up ended
+(the warm-up frames are not counted, as in the rows).
 
 `bwait` and `bend` carry the *previous* frame's deferred DMA tail,
 because the driver leaves the last block in flight and flushes it at the top of
@@ -260,11 +260,15 @@ the flag on, `iso` stops rebuilding its 225-cell room every frame:
   on top. The room's draw cost (`dwork`) collapses to a memcpy of the touched
   cells.
 
-`Scene::adviseFramebufferBeforeBeginFrame()` forwards to the snapshot **only in
-`iso`**, so `beginFrame()` may skip its clear on frames the restore covers; on
-`still`/`scroll` this stays silent so a stale room is never restored over them.
-The snapshot is invalidated on every mode change, so each `iso` entry starts
-from a fresh cold capture.
+The probe does not forward the snapshot advice to `beginFrame()`, so the clear
+still runs on every `iso` frame; selecting only the cells the ball dirtied is
+what keeps the restore cheap. The snapshot is invalidated on every mode change,
+so each `iso` entry starts from a fresh cold capture.
+
+The `static_rebuild` scene does forward its cache advice with the same camera
+sample `draw()` uses, so `beginFrame()` can skip the clear on a frame the cache
+would restore by memcpy. Because the camera moves every frame, the cache needs a
+rebuild there and the advice reports no suppression.
 
 What this should look like on the panel: the room is **identical** to the
 non-P4 `iso` (same diamond, same cells), the **ball keeps moving**, and there is
@@ -315,12 +319,17 @@ without it.
 ```
 [INFO] # render_baseline_probe chip=ESP32-D0WD-V3 rev=301 mhz=240
 [INFO] # panel=320x240 logical=320x240 rotation=3
-[INFO] # dirty_regions=1 lines_per_block=60 twelve_bit=1
+[INFO] # dirty_regions=1 lines_per_block=60 twelve_bit=1 partial_present=1
 [INFO] # spi_hz=55000000
 [INFO] # scene_seconds=15 warmup_ms=2000
 [INFO] # one row per second; filter with: grep 'scene='
+[INFO] # static_cache alloc=1 bytes=76800 free_heap=250264 max_alloc=110580
+[INFO] # engine.init ok free_heap=137476 max_alloc=69620
+[INFO] # scene ready
+[INFO] # running
 [INFO] # scene=scroll start t=17040ms
-[PROFILING] scene=scroll frames=41 fps=41.0 upd=6 evt=1 draw=9104 clr=3102 dwork=6002 pres=23110 btot=23044 ... dirty=0.998 dm=1200 dc=1200 sfr=494
+[PROFILING] scene=scroll frames=41 fps=41.0 upd=6 evt=1 draw=9104 clr=3102 dwork=6002 pres=23110 btot=23044 ... dirty=0.998 dm=1200 dc=1200 band=0 full=41 sfr=494
+[INFO] # scene=scroll done banded=0 full=383
 ```
 
 The engine's own profiler lines (`[Engine] FPS: ...`, `[Engine] Heartbeat...`)

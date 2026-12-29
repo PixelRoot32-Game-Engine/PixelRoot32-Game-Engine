@@ -7,7 +7,7 @@
  * @file main.cpp
  * @brief Baseline probe for the 2D render path (the P1-vs-P4 decision).
  *
- * Runs three fixed scenes on a real panel and prints one CSV row per second
+ * Runs four fixed scenes on a real panel and prints one CSV row per second
  * with the three numbers the optimisation plan is waiting on:
  *
  * - bus time, split into the driver's own stages (`b*` columns, `bbytes`);
@@ -22,7 +22,7 @@
  * formats into a 256 byte buffer, so the row is kept under it: a longer row is
  * truncated silently, which is why the column names are abbreviated.
  *
- * It measures; it does not judge. See README.md for the three scenes, the column
+ * It measures; it does not judge. See README.md for the four scenes, the column
  * meanings and the arithmetic that turns the rows into a P1/P4 decision.
  *
  * Everything here is a consumer of the engine: it adds no rendering path of its
@@ -106,7 +106,7 @@ constexpr gfx::DisplayType kPanelType = gfx::DisplayType::ILI9341_2;
 
 /**
  * @enum BenchMode
- * @brief The three scenes the analysis document asks to measure.
+ * @brief The four scenes the analysis document asks to measure.
  */
 enum class BenchMode : uint8_t {
     Still = 0,   ///< Fixed camera, tilemap background, three moving sprites.
@@ -516,7 +516,8 @@ pixelroot32::graphics::StaticLayerSnapshot gIsoSnapshot;
 #endif
 
 /// Static 4bpp tilemap cache for the static_rebuild scene. Allocated once in
-/// BenchScene::init(); the camera moves every frame, so each draw() rebuilds it.
+/// setup() before Engine::init(); the camera moves every frame, so each draw()
+/// rebuilds it.
 gfx::StaticTilemapLayerCache gRebuildCache;
 
 class BenchScene : public pr32::core::Scene {
@@ -550,8 +551,6 @@ void BenchScene::init() {
     gSceneFullFrames = 0;
     gModeStartMs = millis();
     restartWindow(gModeStartMs);
-
-
 
 #if PROBE_STATIC_SNAPSHOT
     // Allocate off the game loop (Scene::init contract). A failure is not fatal:
@@ -783,8 +782,9 @@ void BenchScene::drawIso(gfx::Renderer& renderer) {
 #endif
 }
 
-/// Only advise clear suppression in iso: the snapshot restores the iso room, but
-/// on any other scene it holds a stale room and must not skip the clear.
+/// Forward the static_rebuild cache advice so beginFrame() can skip the clear
+/// on frames the cache would restore by memcpy. Other scenes draw no cached
+/// tilemap and stay silent, so the clear is never skipped on stale content.
 void BenchScene::adviseFramebufferBeforeBeginFrame(gfx::Renderer& renderer) {
     // Only the static_rebuild scene owns a StaticTilemapLayerCache. It rebuilds
     // every frame (camera pans), so this never asks to skip the clear; feeding
