@@ -8,13 +8,15 @@ It drives the shipping render path with four fixed scenes and prints one CSV
 row per second. It adds no rendering path of its own.
 
 ```
-pio run -e esp32dev -t upload --upload-port COM5        # partial present on
-pio run -e esp32dev_pp_off -t upload --upload-port COM5 # partial present off
+pio run -e esp32dev -t upload --upload-port COM5          # classic, partial present on
+pio run -e esp32dev_pp_off -t upload --upload-port COM5   # classic, partial present off
+pio run -e esp32s3 -t upload --upload-port COM8           # S3, partial present on
+pio run -e esp32s3_pp_off -t upload --upload-port COM8    # S3, partial present off
 pio device monitor -b 115200 | grep 'scene=' > baseline.csv
 ```
 
 Repeat per board (`esp32dev`, `esp32s3`) and keep one file per board.
-`esp32dev_pp_off` is the classic-board twin of `esp32dev` with
+`esp32dev_pp_off` and `esp32s3_pp_off` are the board twins with
 `PIXELROOT32_ENABLE_PARTIAL_PRESENT=0`, for the two-pass comparison.
 
 ## The four scenes
@@ -178,13 +180,15 @@ frame: the cache misses and redraws its static layer every frame, every
 `presentPartial()` falls back to the full frame. `scroll` is the full-frame
 reference on the same run.
 
-The cache needs `logicalWidth × logicalHeight` bytes (76,800 B at 320×240). On
-the classic board that allocation **fails after `Engine::init()`** (the TFT
-sprite and DMA buffers fragment the heap; observed free heap 185,608 B but no
-76,800 B block). The probe therefore reserves the cache before
-`Engine::init()` and logs `# static_cache alloc=1 bytes=76800`; post-init
-allocation logs `alloc=0` and the scene silently falls back to drawing without
-a snapshot.
+The cache needs `logicalWidth × logicalHeight` bytes (76,800 B at 320×240,
+16,384 B at 128×128). On the classic board that allocation **fails after
+`Engine::init()`** (the TFT sprite and DMA buffers fragment the heap; observed
+free heap 185,608 B but no 76,800 B block). The probe therefore reserves the
+cache before `Engine::init()` and logs `# static_cache alloc=1 bytes=76800`;
+post-init allocation logs `alloc=0` and the scene silently falls back to
+drawing without a snapshot. On the S3 the 16,384 B allocation succeeds either
+way (`alloc=1`, `free_heap=346872`, `max_alloc=311284` before init;
+`free_heap=296752`, `max_alloc=262132` after init).
 
 Measured on classic ESP32-D0WD-V3 @240 MHz + ILI9341 320×240, 12-bit RGB444,
 COM5, one 66 s capture per pass, steady windows only:
@@ -203,6 +207,24 @@ removes the banding opportunity on every rebuilt frame (`dirty` 0.005, only the
 sprite), which is required because the rebuilt static layer rewrote the whole
 framebuffer. `dwork` is ~3.9 ms above `scroll` because the 4bpp tilemap plus
 the 76,800 B cache copy are drawn every frame.
+
+Measured on ESP32-S3 @240 MHz + ST7735 128×128 RGB565, COM8, one 66 s capture
+per pass (upload reset with esptool `--after watchdog_reset`), steady windows
+only. The S3 `dirty` grid is 16×16 = 256 cells:
+
+| Pass | Scene | fps | `draw` | `dwork` | `pres` | `bbytes` | `dirty` | band / full per window | scene total |
+|------|-------|-----|--------|---------|--------|----------|---------|------------------------|-------------|
+| P1 off | `scroll` | 117.1 | 1,973 | 1,915 | 6,544 | 32,768 | 1.000 | 0 / 118 | 0 / 1,523 |
+| P1 off | `static_rebuild` | 114.0 | 2,206 | 2,195 | 6,546 | 32,768 | 0.023 | 0 / 114 | 0 / 1,482 |
+| P1 on | `scroll` | 117.0 | 1,973 | 1,914 | 6,551 | 32,768 | 1.000 | 0 / 117 | 0 / 1,522 |
+| P1 on | `static_rebuild` | 114.2 | 2,198 | 2,186 | 6,540 | 32,768 | 0.023 | 0 / 115 | 0 / 1,485 |
+
+On the S3 the guard is also inert on `static_rebuild`: `bbytes` stays 32,768,
+all frames are full, and the on/off delta (fps +0.2 %, `pres` −0.1 %) is the same
+magnitude as the `scroll` reference drift. P1 works in the other scenes on the
+same passes: `still` goes 143.8 → 587.1 fps with `bbytes` 32,768 → ~7,373 and
+all frames banded, and `iso` goes 115.6 → 178.1 fps with `bbytes` 32,768 →
+20,480 and all frames banded.
 
 ## Scaled probe env (`esp32s3_scaled`)
 
