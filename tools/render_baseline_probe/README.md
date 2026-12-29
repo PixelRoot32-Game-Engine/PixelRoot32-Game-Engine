@@ -4,17 +4,20 @@ Answers one question with numbers: **where does a frame's time actually go on th
 target boards**, so the choice between a partial present (P1) and a static-layer
 snapshot (P4) is made from data instead of from the shape of the code.
 
-It drives the shipping render path with three fixed scenes and prints one CSV
+It drives the shipping render path with four fixed scenes and prints one CSV
 row per second. It adds no rendering path of its own.
 
 ```
-pio run -e esp32dev -t upload --upload-port /dev/cu.usbserial-XXXX
+pio run -e esp32dev -t upload --upload-port COM5        # partial present on
+pio run -e esp32dev_pp_off -t upload --upload-port COM5 # partial present off
 pio device monitor -b 115200 | grep 'scene=' > baseline.csv
 ```
 
 Repeat per board (`esp32dev`, `esp32s3`) and keep one file per board.
+`esp32dev_pp_off` is the classic-board twin of `esp32dev` with
+`PIXELROOT32_ENABLE_PARTIAL_PRESENT=0`, for the two-pass comparison.
 
-## The three scenes
+## The four scenes
 
 The probe cycles through them every `RUN_MODE_SECONDS` (15 s by default) and
 suppresses the first `RUN_WARMUP_MS` (2 s) after each switch, while the dirty
@@ -25,6 +28,7 @@ grid, palette LUT and caches settle.
 | `still` | 30×15 tilemap (480×240 world) at a fixed camera plus three 16×16 sprites moving over it | The dominant case in a real game: a mostly static screen. The dirty grid covers only the sprites, so this is where a partial present has the most to save |
 | `scroll` | The same world with the camera panning 3 px/frame | The opposite case. Every pixel of the framebuffer changes every frame, so `dirty_ratio` → 1.0 and a partial present has nothing left to skip |
 | `iso` | A 15×15 isometric room drawn sprite-per-cell (225 `drawSprite` calls of 4bpp diamond tiles) plus one moving 4bpp sprite, camera locked. On a panel narrower than 224 px the room is cut to what fits (8×8 on 128×128) | The expensive static layer. Nothing about the content changes, but it is entirely rebuilt every frame: this is the workload `StaticLayerSnapshot` (P4) exists for |
+| `static_rebuild` | A 30×15 4bpp tilemap (480×240 world, fully opaque) drawn through `StaticTilemapLayerCache` plus one 1bpp sprite; the camera pans 3 px/frame so the cache rebuilds every frame | The cost of the `staticLayerDrawnThisFrame_` guard: a rebuilt static layer sets it, so `presentPartial()` refuses bands and presents the full frame even though `dirty` only marks the sprite |
 
 `iso` is the `iso_dungeon` pattern (sprite-per-cell floor, no `drawTileMap`)
 scaled from 7×7 to 15×15 so the draw cost dominates instead of disappearing into
@@ -38,7 +42,7 @@ single frame. `*` timings are microseconds. The engine's logger formats into a
 
 | Column | Meaning |
 |--------|---------|
-| `scene` | `still`, `scroll` or `iso` |
+| `scene` | `still`, `scroll`, `iso` or `static_rebuild` |
 | `frames`, `fps` | Frames counted in the window and the resulting rate |
 | `upd` | Input plus scene update. Outside the render path: reported so the frame can be reconciled |
 | `evt` | `DrawSurface::processEvents()` |
@@ -55,7 +59,12 @@ single frame. `*` timings are microseconds. The engine's logger formats into a
 | `bbytes` | Bytes pushed this frame. 115 200 at 320×240 in 12-bit RGB444; 153 600 in RGB565 |
 | `dirty` | Cells touched by the previous frame ÷ cells in the grid, averaged over the window weighted by cells. **This is P1's opportunity**: the fraction of the panel a partial present would skip |
 | `dm`, `dc` | The same two counts, absolute (1200 cells at 320×240 with 8×8 cells) |
+| `band`, `full` | Frames in this window presented by row bands and by the full window. One of the two equals `frames` |
 | `sfr` | Frames drawn since the scene started, warm-up included |
+
+A scene switch also logs one summary line,
+`# scene=<name> done banded=<n> full=<n>`, with the steady-state counts since
+that scene started.
 
 `bwait` and `bend` carry the *previous* frame's deferred DMA tail,
 because the driver leaves the last block in flight and flushes it at the top of
@@ -160,6 +169,41 @@ and it is why `iso` (25% of cells, but spread over most rows) gains less than
 `still`. `scroll` is unchanged by construction - every row is dirty - which is
 the check that the flag is not simply skipping work.
 
+## Static-rebuild scene (guard cost)
+
+The `static_rebuild` scene answers what the `staticLayerDrawnThisFrame_` guard
+costs when a `StaticTilemapLayerCache` is valid and the camera moves every
+frame: the cache misses and redraws its static layer every frame, every
+`drawTileMap(..., LayerType::Static)` call sets the guard, and
+`presentPartial()` falls back to the full frame. `scroll` is the full-frame
+reference on the same run.
+
+The cache needs `logicalWidth × logicalHeight` bytes (76,800 B at 320×240). On
+the classic board that allocation **fails after `Engine::init()`** (the TFT
+sprite and DMA buffers fragment the heap; observed free heap 185,608 B but no
+76,800 B block). The probe therefore reserves the cache before
+`Engine::init()` and logs `# static_cache alloc=1 bytes=76800`; post-init
+allocation logs `alloc=0` and the scene silently falls back to drawing without
+a snapshot.
+
+Measured on classic ESP32-D0WD-V3 @240 MHz + ILI9341 320×240, 12-bit RGB444,
+COM5, one 66 s capture per pass, steady windows only:
+
+| Pass | Scene | fps | `draw` | `dwork` | `pres` | `bbytes` | `dirty` | band / full per window | scene total |
+|------|-------|-----|--------|---------|--------|----------|---------|------------------------|-------------|
+| P1 off | `scroll` | 29.4 | 10,123 | 9,937 | 23,070 | 115,200 | 1.000 | 0 / 30 | 0 / 383 |
+| P1 off | `static_rebuild` | 26.3 | 13,884 | 13,841 | 23,136 | 115,200 | 0.005 | 0 / 27 | 0 / 343 |
+| P1 on | `scroll` | 29.8 | 10,119 | 9,932 | 22,586 | 115,200 | 1.000 | 0 / 30 | 0 / 388 |
+| P1 on | `static_rebuild` | 26.8 | 13,810 | 13,774 | 22,527 | 115,200 | 0.005 | 0 / 27 | 0 / 349 |
+
+On the `static_rebuild` scene P1 on and off are the same full-frame path:
+`bbytes` stays 115,200, all frames are full, and the fps/present difference is
+comparable to the `scroll` reference drift between the two captures. The guard
+removes the banding opportunity on every rebuilt frame (`dirty` 0.005, only the
+sprite), which is required because the rebuilt static layer rewrote the whole
+framebuffer. `dwork` is ~3.9 ms above `scroll` because the 4bpp tilemap plus
+the 76,800 B cache copy are drawn every frame.
+
 ## Scaled probe env (`esp32s3_scaled`)
 
 `[env:esp32s3_scaled]` extends `[env:esp32s3]` but sets `LOGICAL_WIDTH` and
@@ -229,6 +273,7 @@ enabled by `-D PIXELROOT32_ENABLE_RENDER_TELEMETRY=1`:
 |-------------|-----------|
 | `updateUs`, `eventsUs`, `drawUs`, `presentUs` | `Engine::run()`, reusing the profiler's four `micros()` marks |
 | `clearUs`, dirty counts | `Renderer::beginFrame()` |
+| `presentedBanded` | `Renderer::presentPartial()`, when it sends row bands |
 | `bus*Us`, `busBytes` | `TFT_eSPI_Drawer::sendBufferScaled()` |
 
 With the flag off the module is not referenced by anything and
