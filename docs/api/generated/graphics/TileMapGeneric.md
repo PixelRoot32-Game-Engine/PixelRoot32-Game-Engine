@@ -15,8 +15,8 @@ T The sprite type used for tiles (Sprite, Sprite2bpp, or Sprite4bpp).
 | Name | Type | Description |
 |------|------|-------------|
 | `indices` | `uint8_t*` | Pointer to tile indices array (size = width * height). |
-| `width` | `uint8_t` | Map width in tiles. |
-| `height` | `uint8_t` | Map height in tiles. |
+| `width` | `uint16_t` | Map width in tiles (uint16_t: rooms may exceed 255 tiles). |
+| `height` | `uint16_t` | Map height in tiles (uint16_t: rooms may exceed 255 tiles). |
 | `tiles` | `const T*` | Pointer to tileset array. |
 | `tileWidth` | `uint8_t` | Width of each tile in pixels. |
 | `tileHeight` | `uint8_t` | Height of each tile in pixels. |

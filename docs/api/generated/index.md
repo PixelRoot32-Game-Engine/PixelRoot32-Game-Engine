@@ -48,6 +48,7 @@ The `apu` module documents PixelRoot32-APU `2.5.0`.
 - [Engine](./core/Engine.md) — The main engine class that manages the game loop and core subsystems.
 - [Entity](./core/Entity.md) — Abstract base class for all game objects.
 - [EntityType](./core/EntityType.md) — Categorizes entities for type-safe casting and logic differentiation.
+- [FrameTelemetry](./core/FrameTelemetry.md) — One frame's timing breakdown. Plain data; no ownership.
 - [LimitRect](./core/LimitRect.md) — Defines a rectangular boundary for actor movement.
 - [LogLevel](./core/LogLevel.md) — Enumeration of log levels.
 - [PhysicsActor](./core/PhysicsActor.md) — An actor with basic 2D physics properties using adaptable Scalar type.
