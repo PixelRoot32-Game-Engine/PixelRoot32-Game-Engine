@@ -60,6 +60,7 @@ namespace pixelroot32::core::telemetry {
 struct FrameTelemetry {
     uint32_t frameIndex = 0;      ///< Frames since boot, counted by beginFrame().
     bool     redrew = false;      ///< False when the engine skipped draw()/present().
+    bool     presentedBanded = false; ///< True when the present sent row bands, not the full window.
 
     uint32_t updateUs = 0;        ///< Input + scene update.
     uint32_t eventsUs = 0;        ///< Platform event poll (DrawSurface::processEvents).
@@ -112,6 +113,10 @@ void noteDraw(uint32_t drawUs, uint32_t clearUs);
 void noteClear(uint32_t us);
 
 void notePresent(uint32_t us);
+
+/// @brief Records whether the frame was sent as row bands instead of the full window.
+/// Set by Renderer::presentPartial(); false is the full-frame present.
+void notePresentBanded(bool banded);
 
 /**
  * @brief Records the driver's bus stages for one present.

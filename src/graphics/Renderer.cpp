@@ -419,6 +419,9 @@ namespace pixelroot32::graphics {
                 PresentBands bands;
                 if (buildPresentBands(dirtyGrid, getLogicalHeight(), bands)) {
                     getDrawSurface().presentBands(bands.spans, bands.count);
+#if PIXELROOT32_ENABLE_RENDER_TELEMETRY
+                    pixelroot32::core::telemetry::notePresentBanded(true);
+#endif
                     return true;
                 }
             }

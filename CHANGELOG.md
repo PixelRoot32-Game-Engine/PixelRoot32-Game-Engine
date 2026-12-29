@@ -4,9 +4,17 @@ All notable changes to this project will be documented in this file.
 
 # Unreleased
 
+### Added
+
+* **Banded-present telemetry field**: `FrameTelemetry::presentedBanded` and `core::telemetry::notePresentBanded()` report whether a frame was sent as row bands or as the full window. `tools/render_baseline_probe` prints `band=`/`full=` per window and gains a `static_rebuild` scene that keeps a `StaticTilemapLayerCache` rebuilding every frame, plus `esp32dev_pp_off` and `esp32s3_pp_off` envs for the partial-present off/on comparison.
+
 ### Changed
 
 * **Wide tilemaps (`TileMapGeneric::width`/`height` are `uint16_t`)**: both dimensions were `uint8_t` (max 255 tiles), which silently truncated the row stride and viewport culling of rooms wider or taller than 255 tiles. `drawTileMap` (1bpp/2bpp/4bpp and the projected path), `ProjectedMapBounds`, `StaticTilemapLayerCache` and the `runtimeMask` lookups already compute in `int`, so they honor the widened fields unchanged; `sizeof(TileMapGeneric)` is unchanged on 32-bit and 64-bit targets. Source compatible: existing width/height assignments compile and behave as before, so no migration guide is required.
+
+### Fixed
+
+* **Static-init log crash on Arduino core 4.0.0**: `TFT_eSPI_Drawer::setRotation()` emitted its profiling line before the `hardwareReady_` guard, so `DisplayConfig`'s static constructor reached `Serial.print()` before the runtime had initialized it and panicked (`LoadProhibited`). The line now waits until after `init()` like the panel call itself.
 
 # 1.17.0
 

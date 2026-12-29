@@ -48,6 +48,10 @@ void notePresent(uint32_t us) {
     gFrame.presentUs = us;
 }
 
+void notePresentBanded(bool banded) {
+    gFrame.presentedBanded = banded;
+}
+
 void noteBus(uint32_t setupUs, uint32_t scaleUs, uint32_t pushUs,
              uint32_t waitUs, uint32_t endUs, uint32_t totalUs, uint32_t bytes) {
     gFrame.busSetupUs = setupUs;
