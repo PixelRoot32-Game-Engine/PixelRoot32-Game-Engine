@@ -132,8 +132,8 @@ struct MultiSprite {
 template<typename T>
 struct TileMapGeneric {
     uint8_t*        indices;      ///< Pointer to tile indices array (size = width * height).
-    uint8_t         width;        ///< Map width in tiles.
-    uint8_t         height;       ///< Map height in tiles.
+    uint16_t        width;        ///< Map width in tiles (uint16_t: rooms may exceed 255 tiles).
+    uint16_t        height;       ///< Map height in tiles (uint16_t: rooms may exceed 255 tiles).
     const T*        tiles;        ///< Pointer to tileset array.
     uint8_t         tileWidth;    ///< Width of each tile in pixels.
     uint8_t         tileHeight;   ///< Height of each tile in pixels.

@@ -249,8 +249,8 @@ the tile data sits behind the engine's switch for its colour depth:
 namespace level1 {
     inline constexpr uint8_t TILE_WIDTH  = 32;   // the CELL stride,
     inline constexpr uint8_t TILE_HEIGHT = 16;   // not the bitmap size
-    inline constexpr uint8_t MAP_WIDTH   = 21;
-    inline constexpr uint8_t MAP_HEIGHT  = 7;
+    inline constexpr uint16_t MAP_WIDTH   = 21;
+    inline constexpr uint16_t MAP_HEIGHT  = 7;
 
     inline constexpr pixelroot32::math::ProjectionSpec ISO_PROJECTION{
         120, 88, 16, 8, -16, 8};

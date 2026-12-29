@@ -29,6 +29,7 @@ using pixelroot32::core::telemetry::noteDirty;
 using pixelroot32::core::telemetry::noteDraw;
 using pixelroot32::core::telemetry::noteEvents;
 using pixelroot32::core::telemetry::notePresent;
+using pixelroot32::core::telemetry::notePresentBanded;
 using pixelroot32::core::telemetry::noteUpdate;
 using pixelroot32::core::telemetry::setSink;
 
@@ -72,6 +73,7 @@ void test_beginFrame_clearsPerFrameFields() {
     TEST_ASSERT_EQUAL_UINT32(0u, frame.busTotalUs);
     TEST_ASSERT_EQUAL_UINT32(0u, frame.dirtyMarkedCells);
     TEST_ASSERT_FALSE(frame.redrew);
+    TEST_ASSERT_FALSE(frame.presentedBanded);
 }
 
 /// The index advances once per beginFrame(), including frames that skip drawing.
@@ -95,6 +97,7 @@ void test_notes_reachTheSink() {
     noteEvents(20);
     noteDraw(9000, 700);
     notePresent(21000);
+    notePresentBanded(true);
     noteBus(120, 3000, 800, 16000, 400, 23040, 115200);
     noteDirty(120, 900);
     finalizeFrame(true);
@@ -106,6 +109,7 @@ void test_notes_reachTheSink() {
     TEST_ASSERT_EQUAL_UINT32(9000u, gCaptured.drawUs);
     TEST_ASSERT_EQUAL_UINT32(700u, gCaptured.clearUs);
     TEST_ASSERT_EQUAL_UINT32(21000u, gCaptured.presentUs);
+    TEST_ASSERT_TRUE(gCaptured.presentedBanded);
     TEST_ASSERT_EQUAL_UINT32(120u, gCaptured.busSetupUs);
     TEST_ASSERT_EQUAL_UINT32(3000u, gCaptured.busScaleUs);
     TEST_ASSERT_EQUAL_UINT32(800u, gCaptured.busPushUs);

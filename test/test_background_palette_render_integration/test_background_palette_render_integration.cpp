@@ -343,6 +343,77 @@ void test_background_palette_slots_4bpp_per_cell_integration(void) {
 
 #endif // PIXELROOT32_ENABLE_4BPP_SPRITES
 
+#if defined(PIXELROOT32_ENABLE_4BPP_SPRITES)
+
+/**
+ * @brief A tilemap wider than 255 tiles keeps its real width and row stride.
+ *
+ * Regression for the uint8_t width/height fields: a 300x2 map with one 4bpp
+ * tile at (row 1, col 280), drawn with originX = -280 * 8, must resolve
+ * cellIndex 1 * 300 + 280 = 580 (runtimeMask bit included) and draw the tile
+ * on the first screen row. With a uint8_t width the map truncated to 44 and
+ * nothing was drawn.
+ */
+void test_tilemap_wide_dimensions_render_integration(void) {
+    initBackgroundPaletteSlots();
+    setBackgroundPaletteSlot(0, PaletteType::NES);
+
+    static const uint8_t tileData4bpp[32] = {
+        0x10, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00
+    };
+    static const Color tilePalette4[] = { Color::Black, Color::White };
+    static const Sprite4bpp tile4 = { tileData4bpp, tilePalette4, 8, 8, 2 };
+    static const Sprite4bpp tiles4[] = { { nullptr, nullptr, 0, 0, 0 }, tile4 };
+
+    static uint8_t indices[2 * 300] = {};
+    indices[1 * 300 + 280] = 1;
+    static uint8_t runtimeMask[(2 * 300 + 7) / 8] = {};
+    runtimeMask[(1 * 300 + 280) >> 3] |= static_cast<uint8_t>(1u << ((1 * 300 + 280) & 7));
+
+    TileMap4bpp map4 = {};
+    map4.indices = indices;
+    map4.width = 300;
+    map4.height = 2;
+    map4.tiles = tiles4;
+    map4.tileWidth = 8;
+    map4.tileHeight = 8;
+    map4.tileCount = 2;
+    map4.runtimeMask = runtimeMask;
+
+    TEST_ASSERT_EQUAL_UINT(300, map4.width);
+    TEST_ASSERT_EQUAL_UINT(2, map4.height);
+
+    auto mock = std::make_unique<MockDrawSurface>();
+    MockDrawSurface* mockRaw = mock.get();
+    DisplayConfig config = PIXELROOT32_CUSTOM_DISPLAY(mock.release(), 240, 240);
+    Renderer renderer(std::move(config));
+    renderer.init();
+
+    renderer.beginFrame();
+    renderer.drawTileMap(map4, -280 * 8, 0);
+    renderer.endFrame();
+
+    bool row1Drawn = false;
+    for (const auto& call : mockRaw->calls) {
+        if (call.type != "pixel") continue;
+        if (call.x >= 0 && call.x < 8 && call.y >= 8 && call.y < 16) {
+            row1Drawn = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(row1Drawn,
+        "Tile at column 280 (cell 580) should be drawn on the first screen row");
+}
+
+#endif // PIXELROOT32_ENABLE_4BPP_SPRITES
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -355,6 +426,7 @@ int main(int argc, char** argv) {
 #endif
 #if defined(PIXELROOT32_ENABLE_4BPP_SPRITES)
     RUN_TEST(test_background_palette_slots_4bpp_per_cell_integration);
+    RUN_TEST(test_tilemap_wide_dimensions_render_integration);
 #endif
 
     return UNITY_END();

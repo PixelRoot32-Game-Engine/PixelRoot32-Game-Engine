@@ -166,17 +166,18 @@ void pr32::drivers::esp32::TFT_eSPI_Drawer::setRotation(uint16_t rot) {
     else if (rot >= 360) rotation = (rot / 90) % 4;
     else rotation = rot % 4;
     
-    if constexpr (pixelroot32::platforms::config::EnableProfiling) {
-        log("[TFT_eSPI_Drawer] Rotation set to %d (%d degrees)", rotation, rotation * 90);
-    }
-
     // DisplayConfig applies the rotation during static initialization, before
     // init() has begun the SPI bus. Talking to the panel there works on
     // Arduino core 2.x but asserts in SPIClass::beginTransaction() on 4.x, so
-    // the hardware call waits: init() programs the stored rotation right after
-    // tft.init().
+    // the hardware call - and the profiling line, which reaches Serial before
+    // the runtime has initialized it on core 4.x - waits: init() programs the
+    // stored rotation right after tft.init().
     if (!hardwareReady_) {
         return;
+    }
+
+    if constexpr (pixelroot32::platforms::config::EnableProfiling) {
+        log("[TFT_eSPI_Drawer] Rotation set to %d (%d degrees)", rotation, rotation * 90);
     }
 
     if (tft.getRotation() != rotation) {

@@ -81,8 +81,8 @@ static uint8_t PLATFORMER_INDICES[TILEMAP_WIDTH * TILEMAP_HEIGHT];
 
 static TileMap PLATFORMER_MAP = {
     PLATFORMER_INDICES,
-    static_cast<uint8_t>(TILEMAP_WIDTH),
-    static_cast<uint8_t>(TILEMAP_HEIGHT),
+    static_cast<uint16_t>(TILEMAP_WIDTH),
+    static_cast<uint16_t>(TILEMAP_HEIGHT),
     PLATFORMER_TILES,
     TILE_SIZE,
     TILE_SIZE,

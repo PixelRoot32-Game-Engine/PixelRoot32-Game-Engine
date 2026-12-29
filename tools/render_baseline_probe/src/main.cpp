@@ -7,7 +7,7 @@
  * @file main.cpp
  * @brief Baseline probe for the 2D render path (the P1-vs-P4 decision).
  *
- * Runs three fixed scenes on a real panel and prints one CSV row per second
+ * Runs four fixed scenes on a real panel and prints one CSV row per second
  * with the three numbers the optimisation plan is waiting on:
  *
  * - bus time, split into the driver's own stages (`b*` columns, `bbytes`);
@@ -22,7 +22,7 @@
  * formats into a 256 byte buffer, so the row is kept under it: a longer row is
  * truncated silently, which is why the column names are abbreviated.
  *
- * It measures; it does not judge. See README.md for the three scenes, the column
+ * It measures; it does not judge. See README.md for the four scenes, the column
  * meanings and the arithmetic that turns the rows into a P1/P4 decision.
  *
  * Everything here is a consumer of the engine: it adds no rendering path of its
@@ -37,6 +37,7 @@
 #include "core/Scene.h"
 #include "graphics/Renderer.h"
 #include "graphics/StaticLayerSnapshot.h"
+#include "graphics/StaticTilemapLayerCache.h"
 #include "input/InputConfig.h"
 
 /// Seconds each scene runs before the probe advances to the next one.
@@ -60,6 +61,7 @@ using gfx::Color;
 using gfx::Sprite;
 using gfx::Sprite4bpp;
 using gfx::TileMap;
+using gfx::TileMap4bpp;
 
 // ---------------------------------------------------------------------------
 // Board
@@ -104,22 +106,24 @@ constexpr gfx::DisplayType kPanelType = gfx::DisplayType::ILI9341_2;
 
 /**
  * @enum BenchMode
- * @brief The three scenes the analysis document asks to measure.
+ * @brief The four scenes the analysis document asks to measure.
  */
 enum class BenchMode : uint8_t {
     Still = 0,   ///< Fixed camera, tilemap background, three moving sprites.
     Scroll,      ///< Same world, camera pans every frame (whole framebuffer changes).
     Iso,         ///< 15x15 isometric room drawn sprite-per-cell, camera locked.
+    StaticRebuild, ///< StaticTilemapLayerCache rebuilt every frame (camera pans).
     Count
 };
 
 const char* modeName(BenchMode mode) {
     switch (mode) {
-        case BenchMode::Still:  return "still";
-        case BenchMode::Scroll: return "scroll";
-        case BenchMode::Iso:    return "iso";
+        case BenchMode::Still:         return "still";
+        case BenchMode::Scroll:        return "scroll";
+        case BenchMode::Iso:           return "iso";
+        case BenchMode::StaticRebuild: return "static_rebuild";
         case BenchMode::Count:
-        default:                return "?";
+        default:                       return "?";
     }
 }
 
@@ -219,6 +223,36 @@ void buildWorld(BenchMode mode) {
 }
 
 // ---------------------------------------------------------------------------
+// 4bpp static-rebuild world: same 30x15 grid of 16 px tiles as the 1bpp world,
+// fully opaque, drawn through StaticTilemapLayerCache with a moving camera.
+// ---------------------------------------------------------------------------
+constexpr int kRebuildSpriteBytes = (kTile * kTile) / 2;
+
+uint8_t gRebuildTileA[kRebuildSpriteBytes];
+uint8_t gRebuildTileB[kRebuildSpriteBytes];
+uint8_t gRebuildIndices[kMapW * kMapH];
+
+const Color kRebuildPalette[4] = {
+    Color::Transparent, Color::Purple, Color::DarkGreen, Color::LightGreen
+};
+
+Sprite4bpp gRebuildTiles[3] = {
+    { gRebuildTileA, kRebuildPalette, kTile, kTile, 4 },
+    { gRebuildTileA, kRebuildPalette, kTile, kTile, 4 },
+    { gRebuildTileB, kRebuildPalette, kTile, kTile, 4 }
+};
+
+TileMap4bpp gRebuildMap = {
+    gRebuildIndices,
+    static_cast<uint16_t>(kMapW),
+    static_cast<uint16_t>(kMapH),
+    gRebuildTiles,
+    static_cast<uint8_t>(kTile),
+    static_cast<uint8_t>(kTile),
+    static_cast<uint16_t>(sizeof(gRebuildTiles) / sizeof(gRebuildTiles[0]))
+};
+
+// ---------------------------------------------------------------------------
 // 4bpp isometric room: generated so the probe carries no binary assets
 // ---------------------------------------------------------------------------
 constexpr int kIsoCells = 15;         ///< 15x15 cells: 225 drawSprite calls per frame.
@@ -250,6 +284,29 @@ void putPixel(uint8_t* buffer, int width, int x, int y, uint8_t index) {
         byte = static_cast<uint8_t>((byte & 0xF0) | (index & 0x0F));
     } else {
         byte = static_cast<uint8_t>((byte & 0x0F) | ((index & 0x0F) << 4));
+    }
+}
+
+/// @brief Fills the opaque 4bpp rebuild tiles after putPixel() is defined.
+///
+/// Tile A is a solid index-2 fill and tile B a 4x4 checker of indices 1 and 3,
+/// so a moving camera changes visible pixels as well as cell boundaries.
+void buildRebuildTiles() {
+    for (int i = 0; i < kRebuildSpriteBytes; ++i) {
+        gRebuildTileA[i] = 0;
+        gRebuildTileB[i] = 0;
+    }
+    for (int y = 0; y < kTile; ++y) {
+        for (int x = 0; x < kTile; ++x) {
+            putPixel(gRebuildTileA, kTile, x, y, 2);
+            const uint8_t index = ((((x / 4) + (y / 4)) & 1) != 0) ? 3 : 1;
+            putPixel(gRebuildTileB, kTile, x, y, index);
+        }
+    }
+    for (int y = 0; y < kMapH; ++y) {
+        for (int x = 0; x < kMapW; ++x) {
+            gRebuildIndices[y * kMapW + x] = (((x + y) & 1) != 0) ? 2 : 1;
+        }
     }
 }
 
@@ -308,6 +365,8 @@ int triangle(int tick, int period, int amplitude) {
 BenchMode gMode = BenchMode::Still;
 uint32_t gModeStartMs = 0;
 uint32_t gSceneFrames = 0;
+uint32_t gSceneBandedFrames = 0;
+uint32_t gSceneFullFrames = 0;
 
 struct WindowAccumulator {
     uint32_t frames = 0;
@@ -325,6 +384,8 @@ struct WindowAccumulator {
     uint32_t busBytes = 0;
     uint32_t dirtyMarked = 0;
     uint32_t dirtyTotal = 0;
+    uint32_t bandedFrames = 0;
+    uint32_t fullFrames = 0;
 };
 
 WindowAccumulator gWindow;
@@ -372,6 +433,13 @@ void onFrame(const telemetry::FrameTelemetry& frame) {
     gWindow.busBytes += frame.busBytes;
     gWindow.dirtyMarked += frame.dirtyMarkedCells;
     gWindow.dirtyTotal += frame.dirtyTotalCells;
+    if (frame.presentedBanded) {
+        ++gWindow.bandedFrames;
+        ++gSceneBandedFrames;
+    } else {
+        ++gWindow.fullFrames;
+        ++gSceneFullFrames;
+    }
 
     const uint32_t elapsedMs = now - gWindowStartMs;
     if (elapsedMs < 1000u) {
@@ -402,7 +470,7 @@ void onFrame(const telemetry::FrameTelemetry& frame) {
         "scene=%s frames=%u fps=%.1f upd=%u evt=%u draw=%u "
         "clr=%u dwork=%u pres=%u btot=%u bsetup=%u "
         "bscale=%u bpush=%u bwait=%u bend=%u bbytes=%u "
-        "dirty=%.3f dm=%u dc=%u sfr=%u",
+        "dirty=%.3f dm=%u dc=%u band=%u full=%u sfr=%u",
         modeName(gMode),
         static_cast<unsigned>(frames),
         fps,
@@ -422,6 +490,8 @@ void onFrame(const telemetry::FrameTelemetry& frame) {
         dirtyRatio,
         static_cast<unsigned>(averageOf(gWindow.dirtyMarked, frames)),
         static_cast<unsigned>(averageOf(gWindow.dirtyTotal, frames)),
+        static_cast<unsigned>(gWindow.bandedFrames),
+        static_cast<unsigned>(gWindow.fullFrames),
         static_cast<unsigned>(gSceneFrames));
 
     restartWindow(now);
@@ -445,6 +515,11 @@ extern pr32::core::Engine gEngine;
 pixelroot32::graphics::StaticLayerSnapshot gIsoSnapshot;
 #endif
 
+/// Static 4bpp tilemap cache for the static_rebuild scene. Allocated once in
+/// setup() before Engine::init(); the camera moves every frame, so each draw()
+/// rebuilds it.
+gfx::StaticTilemapLayerCache gRebuildCache;
+
 class BenchScene : public pr32::core::Scene {
 public:
     void init() override;
@@ -458,6 +533,7 @@ private:
     void drawStill(gfx::Renderer& renderer);
     void drawScroll(gfx::Renderer& renderer);
     void drawIso(gfx::Renderer& renderer);
+    void drawStaticRebuild(gfx::Renderer& renderer);
     void drawIsoRoom(gfx::Renderer& renderer);
     void drawIsoBall(gfx::Renderer& renderer);
 };
@@ -468,8 +544,11 @@ void BenchScene::init() {
     buildWorld(gMode);
     buildIsoTile();
     buildBall();
+    buildRebuildTiles();
     tick_ = 0;
     gSceneFrames = 0;
+    gSceneBandedFrames = 0;
+    gSceneFullFrames = 0;
     gModeStartMs = millis();
     restartWindow(gModeStartMs);
 
@@ -493,10 +572,16 @@ void BenchScene::update(unsigned long deltaTime) {
     }
 
     if ((now - gModeStartMs) >= (static_cast<uint32_t>(RUN_MODE_SECONDS) * 1000u)) {
+        logging::log(logging::LogLevel::Info,
+                      "# scene=%s done banded=%u full=%u",
+                      modeName(gMode),
+                      static_cast<unsigned>(gSceneBandedFrames),
+                      static_cast<unsigned>(gSceneFullFrames));
         const uint8_t next = (static_cast<uint8_t>(gMode) + 1u) %
                              static_cast<uint8_t>(BenchMode::Count);
         gMode = static_cast<BenchMode>(next);
         buildWorld(gMode);
+        gRebuildCache.invalidate();
         // The room is rebuilt per entry, so a fresh capture on the next iso
         // frame is simpler (and correct) than reasoning about what changed.
 #if PROBE_STATIC_SNAPSHOT
@@ -509,6 +594,8 @@ void BenchScene::update(unsigned long deltaTime) {
 #endif
         gModeStartMs = now;
         gSceneFrames = 0;
+        gSceneBandedFrames = 0;
+        gSceneFullFrames = 0;
         restartWindow(now);
         logging::log(logging::LogLevel::Info, "# scene=%s start t=%lums",
                       modeName(gMode), static_cast<unsigned long>(now));
@@ -536,10 +623,11 @@ void BenchScene::draw(gfx::Renderer& renderer) {
                       static_cast<unsigned>(tick_));
     }
     switch (gMode) {
-        case BenchMode::Still:  drawStill(renderer);  break;
-        case BenchMode::Scroll: drawScroll(renderer); break;
-        case BenchMode::Iso:    drawIso(renderer);    break;
-        case BenchMode::Count:  drawStill(renderer);  break;
+        case BenchMode::Still:         drawStill(renderer);         break;
+        case BenchMode::Scroll:        drawScroll(renderer);        break;
+        case BenchMode::Iso:           drawIso(renderer);           break;
+        case BenchMode::StaticRebuild: drawStaticRebuild(renderer); break;
+        case BenchMode::Count:         drawStill(renderer);         break;
     }
     ++tick_;
     if (tick_ <= 3u) {
@@ -581,6 +669,26 @@ void BenchScene::drawScroll(gfx::Renderer& renderer) {
     renderer.drawTileMap(gMap, 0, 0, Color::Brown);
     // The hero is drawn in world space, so it is the only element that holds
     // still relative to the camera - and it still moves in screen space.
+    renderer.drawSprite(kHero, cameraX + 100, renderer.getLogicalHeight() / 2,
+                        Color::White, false);
+    renderer.setDisplayOffset(0, 0);
+}
+
+/// @brief Camera sample for the static_rebuild scene (pans 3 px per frame).
+int rebuildCameraX(const gfx::Renderer& renderer, uint32_t tick) {
+    const int maxCamera = (kMapW * kTile) - renderer.getLogicalWidth();
+    return (static_cast<int>(tick) * 3) % (maxCamera > 0 ? maxCamera : 1);
+}
+
+/// @brief StaticTilemapLayerCache scene: camera moves every frame, so the cache
+/// rebuilds every frame. The cache draws the static layer through
+/// LayerType::Static, which sets staticLayerDrawnThisFrame_ and makes
+/// presentPartial() fall back to a full-frame present on every frame.
+void BenchScene::drawStaticRebuild(gfx::Renderer& renderer) {
+    const int cameraX = rebuildCameraX(renderer, tick_);
+    renderer.setDisplayOffset(-cameraX, 0);
+    const gfx::TileMap4bppDrawSpec layers[1] = { { &gRebuildMap, 0, 0 } };
+    gRebuildCache.draw(renderer, cameraX, 0, layers, 1, nullptr, 0);
     renderer.drawSprite(kHero, cameraX + 100, renderer.getLogicalHeight() / 2,
                         Color::White, false);
     renderer.setDisplayOffset(0, 0);
@@ -674,13 +782,20 @@ void BenchScene::drawIso(gfx::Renderer& renderer) {
 #endif
 }
 
-/// Only advise clear suppression in iso: the snapshot restores the iso room, but
-/// on any other scene it holds a stale room and must not skip the clear.
+/// Forward the static_rebuild cache advice so beginFrame() can skip the clear
+/// on frames the cache would restore by memcpy. Other scenes draw no cached
+/// tilemap and stay silent, so the clear is never skipped on stale content.
 void BenchScene::adviseFramebufferBeforeBeginFrame(gfx::Renderer& renderer) {
-    // Deliberately not forwarded: suppressing the clear saved ~50 us per frame
-    // but relied on the advice frame and the restore frame agreeing. The
-    // selective clear already blanks exactly the cells restore() repaints.
-    (void)renderer;
+    // Only the static_rebuild scene owns a StaticTilemapLayerCache. It rebuilds
+    // every frame (camera pans), so this never asks to skip the clear; feeding
+    // the same camera sample as draw() keeps the cache and the frame in sync.
+    if (gMode != BenchMode::StaticRebuild) {
+        return;
+    }
+    const int cameraX = rebuildCameraX(renderer, tick_);
+    const gfx::TileMap4bppDrawSpec layers[1] = { { &gRebuildMap, 0, 0 } };
+    gRebuildCache.adviseFramebufferBeforeBeginFrame(renderer, cameraX, 0,
+                                                    layers, 1, nullptr, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -737,10 +852,11 @@ void setup() {
     say("# panel=%dx%d logical=%dx%d rotation=%d",
         gConfig.physicalWidth, gConfig.physicalHeight,
         gConfig.logicalWidth, gConfig.logicalHeight, gConfig.rotation);
-    say("# dirty_regions=%d lines_per_block=%d twelve_bit=%d",
+    say("# dirty_regions=%d lines_per_block=%d twelve_bit=%d partial_present=%d",
         static_cast<int>(PIXELROOT32_ENABLE_DIRTY_REGIONS),
         static_cast<int>(PIXELROOT32_TFT_ESPI_LINES_PER_BLOCK),
-        static_cast<int>(PIXELROOT32_TFT_12BIT_COLOR));
+        static_cast<int>(PIXELROOT32_TFT_12BIT_COLOR),
+        static_cast<int>(PIXELROOT32_ENABLE_PARTIAL_PRESENT));
 #ifdef SPI_FREQUENCY
     say("# spi_hz=%d", static_cast<int>(SPI_FREQUENCY));
 #endif
@@ -749,8 +865,23 @@ void setup() {
 
     telemetry::setSink(&onFrame);
 
+    // Reserve the static_rebuild cache before Engine::init(): on the classic
+    // 320x240 board the 76,800 B cache no longer fits once the TFT sprite and
+    // DMA line buffers fragment the heap (allocateForRenderer() after init
+    // failed with free_heap ~185 KB). The scene still owns a valid cache.
+    const unsigned cacheBytes = static_cast<unsigned>(
+        gEngine.getRenderer().getLogicalWidth() *
+        gEngine.getRenderer().getLogicalHeight());
+    const bool cacheAllocated = gRebuildCache.allocateForRenderer(gEngine.getRenderer());
+    say("# static_cache alloc=%d bytes=%u free_heap=%u max_alloc=%u",
+        cacheAllocated ? 1 : 0, cacheBytes,
+        static_cast<unsigned>(ESP.getFreeHeap()),
+        static_cast<unsigned>(ESP.getMaxAllocHeap()));
+
     gEngine.init();
-    say("# engine.init ok free_heap=%u", static_cast<unsigned>(ESP.getFreeHeap()));
+    say("# engine.init ok free_heap=%u max_alloc=%u",
+        static_cast<unsigned>(ESP.getFreeHeap()),
+        static_cast<unsigned>(ESP.getMaxAllocHeap()));
 
     gEngine.setScene(&gScene);
     say("# scene ready");

@@ -582,6 +582,32 @@ void test_apply_hit_does_not_mutate_actor(void) {
     // (Verified by the absence of removeEntity call in applyHit source)
 }
 
+void test_wide_tilemap_consumes_and_validates_dimensions(void) {
+    MockScene scene;
+    TileMap map{};
+    map.width = 389;
+    map.height = 2;
+    map.initRuntimeMask();
+    TileConsumptionHelper helper(scene, &map, createDefaultConfig());
+
+    // In-range tile above 255 is valid and still active
+    TEST_ASSERT_FALSE(helper.isTileConsumed(300, 1));
+    TEST_ASSERT_FALSE(helper.isTileConsumed(255, 1));
+
+    // consumeTile must accept a column >= 256 (old 1-byte read truncated 389 to 133)
+    TEST_ASSERT_TRUE(helper.consumeTile(nullptr, 300, 1));
+    TEST_ASSERT_TRUE(helper.isTileConsumed(300, 1));
+    TEST_ASSERT_FALSE(helper.isTileConsumed(255, 1));
+
+    // Out-of-range coordinates are rejected by consumeTile and treated as consumed
+    TEST_ASSERT_FALSE(helper.consumeTile(nullptr, 389, 1));
+    TEST_ASSERT_FALSE(helper.consumeTile(nullptr, 300, 2));
+    TEST_ASSERT_TRUE(helper.isTileConsumed(389, 1));
+    TEST_ASSERT_TRUE(helper.isTileConsumed(300, 2));
+
+    map.cleanupRuntimeMask();
+}
+
 // =============================================================================
 // Unity test runner
 // =============================================================================
@@ -657,6 +683,7 @@ int main(void) {
     RUN_TEST(test_apply_hit_from_collision_free_function);
     RUN_TEST(test_backward_compat_default_requiredHits);
     RUN_TEST(test_apply_hit_does_not_mutate_actor);
+    RUN_TEST(test_wide_tilemap_consumes_and_validates_dimensions);
     
     return UNITY_END();
 }
